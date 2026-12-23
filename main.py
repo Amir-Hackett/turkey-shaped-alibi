@@ -18,9 +18,14 @@ buf = bytearray(SW * SH * 3)
 XFORM = None  # optional point transform (used to tilt the dog's head)
 
 
-def fill(pts, col):
-    """Fill a polygon (even-odd) given in 1024-space coordinates."""
-    rgb = bytes(col)
+def shade_lut(f):
+    return bytes(min(255, int(v * f + 0.5)) for v in range(256))
+
+
+def fill(pts, col, lut=None):
+    """Fill a polygon (even-odd) given in 1024-space coordinates.
+    With lut, the covered pixels are remapped through it instead (shade or glow)."""
+    rgb = bytes(col) if col is not None else b""
     if XFORM is not None:
         pts = [XFORM(p) for p in pts]
     edges = []
@@ -62,7 +67,10 @@ def fill(pts, col):
             if b > SW:
                 b = SW
             if b > a:
-                buf[base + a * 3:base + b * 3] = rgb * (b - a)
+                if lut is None:
+                    buf[base + a * 3:base + b * 3] = rgb * (b - a)
+                else:
+                    buf[base + a * 3:base + b * 3] = buf[base + a * 3:base + b * 3].translate(lut)
         row += 1
 
 
@@ -191,6 +199,7 @@ FLOOR = (59, 36, 22)
 LIT = (216, 150, 76)
 FUR = (222, 164, 98)
 FUR_D = (178, 118, 62)
+FUR_S = (196, 138, 78)
 CREAM = (246, 228, 194)
 RED = (184, 30, 40)
 GOLD = (232, 182, 54)
@@ -203,6 +212,7 @@ def room():
     rect(0, 598, W, 616, (22, 40, 30))
     rect(0, 616, W, H, FLOOR)
     fill([(1024, 625), (1024, 1024), (120, 1024), (700, 625)], LIT)
+    fill([(1024, 640), (1024, 1024), (700, 1024), (860, 640)], None, shade_lut(1.12))
     # the dog's long shadow thrown left, toward the table
     fill(spline([(560, 960), (820, 960), (840, 1000), (520, 1015), (200, 1010), (120, 985), (220, 960)]),
          (150, 92, 44))
@@ -403,16 +413,16 @@ def dog():
     stroke(spline([(840, 960), (900, 965), (950, 945), (975, 910), (965, 880)], closed=False), 30, INK)
     stroke(spline([(840, 960), (900, 965), (950, 945), (975, 910), (965, 880)], closed=False), 18, FUR)
     # haunches
-    oval(cx - 150, 905, 80, 62, FUR, ow=6)
+    oval(cx - 150, 905, 80, 62, FUR_S, ow=6)
     oval(cx + 150, 905, 80, 62, FUR, ow=6)
     # chest, thin neck and the turkey belly, all one body
     chest = spline([(cx - 62, 470), (cx - 34, 360), (cx + 34, 360), (cx + 62, 470), (cx + 80, 640),
                     (cx, 700), (cx - 80, 640)])
     turkey_belly(cx, 790, 0.9, chest)
-    # hind feet, long, in front
+    # hind feet, long, in front (the one away from the door a shade darker)
     for side in (-1, 1):
         fx = cx + side * 110
-        oval(fx, 970, 62, 24, FUR, ow=6)
+        oval(fx, 970, 62, 24, FUR if side > 0 else FUR_S, ow=6)
         for t in (-1, 0, 1):
             stroke([(fx + side * 30 + t * 14, 958), (fx + side * 34 + t * 14, 978)], 4, INK)
     # front legs: thin, bent, paws held together on the belly top
@@ -448,12 +458,12 @@ def dog():
     # one drop of gravy on the chin
     fill(spline([(hx + 6, hy + 100), (hx + 13, hy + 112), (hx + 6, hy + 120), (hx - 1, hy + 112)]), GRAVY)
     # eyes rolled up and away
-    for ex in (hx - 32, hx + 32):
-        oval(ex, hy - 12, 21, 25, (255, 255, 255), ow=5)
-        disc(ex + 7, hy - 26, 10, NOSE)
-        disc(ex + 10, hy - 29, 3, (255, 255, 255))
+    for ex in (hx - 34, hx + 34):
+        oval(ex, hy - 14, 26, 30, (255, 255, 255), ow=5)
+        disc(ex + 9, hy - 31, 12, NOSE)
+        disc(ex + 13, hy - 35, 4, (255, 255, 255))
         inner = 1 if ex < hx else -1   # inner end of each brow lifted: wide-eyed innocence
-        stroke(spline([(ex - 18 * inner, hy - 50), (ex, hy - 58), (ex + 18 * inner, hy - 66)], closed=False), 6, INK)
+        stroke(spline([(ex - 20 * inner, hy - 52), (ex, hy - 60), (ex + 18 * inner, hy - 68)], closed=False), 6, INK)
     # paper crown, perfectly straight
     crown = [(hx - 42, hy - 70), (hx - 46, hy - 112), (hx - 26, hy - 90), (hx - 12, hy - 120), (hx, hy - 92),
              (hx + 14, hy - 120), (hx + 26, hy - 90), (hx + 46, hy - 112), (hx + 42, hy - 70)]
