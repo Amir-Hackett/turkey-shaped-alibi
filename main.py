@@ -15,9 +15,14 @@ buf = bytearray(SW * SH * 3)
 
 
 # ---------------------------------------------------------------- rasteriser
+XFORM = None  # optional point transform (used to tilt the dog's head)
+
+
 def fill(pts, col):
     """Fill a polygon (even-odd) given in 1024-space coordinates."""
     rgb = bytes(col)
+    if XFORM is not None:
+        pts = [XFORM(p) for p in pts]
     edges = []
     n = len(pts)
     for i in range(n):
@@ -193,12 +198,19 @@ GOLD = (232, 182, 54)
 
 def room():
     rect(0, 0, W, 612, WALL)
-    rect(0, 612, W, H, FLOOR)
-    fill([(1024, 640), (1024, 1024), (150, 1024), (720, 640)], LIT)
+    # the door has just opened off to the right: light on the back wall and a long wedge on the floor
+    fill([(1024, 110), (1024, 612), (700, 612), (800, 150)], (54, 102, 72))
+    rect(0, 598, W, 616, (22, 40, 30))
+    rect(0, 616, W, H, FLOOR)
+    fill([(1024, 625), (1024, 1024), (120, 1024), (700, 625)], LIT)
+    # the dog's long shadow thrown left, toward the table
+    fill(spline([(560, 960), (820, 960), (840, 1000), (520, 1015), (200, 1010), (120, 985), (220, 960)]),
+         (150, 92, 44))
 
 
-WOOD = (128, 76, 40)
-WOOD_D = (92, 52, 26)
+WOOD = (164, 104, 58)
+WOOD_D = (112, 66, 34)
+GRAVY_HI = (168, 104, 52)
 RED_D = (130, 18, 28)
 GREEN = (46, 140, 64)
 GREEN_D = (24, 92, 42)
@@ -245,18 +257,18 @@ def holly(x, y, s=1.0):
 def table():
     # legs and apron on the bare (left) end
     shape([(26, 600), (56, 600), (52, 905), (30, 905)], WOOD_D, 5)
-    shape([(-10, 505), (440, 505), (470, 585), (-10, 585)], WOOD, 6)
+    shape([(-10, 470), (430, 470), (470, 585), (-10, 585)], WOOD, 6)
     shape([(-10, 585), (470, 585), (470, 618), (-10, 618)], WOOD_D, 6)
     # the cloth, dragged half off towards the dog
-    top = [(175, 505), (440, 505), (470, 585), (215, 585)]
-    drape = spline([(215, 585), (300, 586), (470, 585), (520, 700), (600, 860), (640, 975), (520, 1000),
-                    (380, 985), (300, 920), (290, 780)])
+    top = [(205, 470), (430, 470), (470, 585), (255, 585)]
+    drape = spline([(255, 585), (330, 586), (470, 585), (520, 700), (600, 860), (640, 975), (520, 1000),
+                    (380, 985), (310, 920), (300, 780)])
     shape(drape, RED, 6)
     shape(top, RED, 6)
-    for f in ((330, 600, 370, 960), (420, 600, 500, 960), (520, 690, 590, 960)):
+    for f in ((350, 600, 380, 960), (430, 600, 500, 960), (520, 690, 590, 960)):
         stroke([(f[0], f[1]), (f[2], f[3])], 14, RED_D)
-    stroke(spline([(300, 920), (380, 985), (520, 1000), (640, 975)], closed=False), 12, GOLD)
-    stroke([(175, 505), (215, 585)], 10, GOLD)
+    stroke(spline([(310, 920), (380, 985), (520, 1000), (640, 975)], closed=False), 12, GOLD)
+    stroke([(205, 470), (255, 585)], 10, GOLD)
 
 
 def platter():
@@ -270,48 +282,49 @@ def platter():
 
 
 def pudding():
-    x, y = 62, 470
+    x, y = 66, 425
     shape(spline([(x - 58, y + 40), (x - 50, y - 15), (x, y - 40), (x + 50, y - 15), (x + 58, y + 40)]),
           (84, 40, 22), 6)
     shape(spline([(x - 44, y - 16), (x, y - 38), (x + 44, y - 16), (x + 30, y), (x + 18, y - 8), (x + 2, y + 6),
                   (x - 14, y - 8), (x - 32, y + 2)]), WHITE, 4)
-    oval(x, y + 44, 72, 14, GOLD, ow=5)
+    oval(x, y + 44, 66, 12, GOLD, ow=5)
     holly(x, y - 40, 0.9)
 
 
 def gravy_spill():
     # tipped gravy boat on the bare wood, gravy across the top and over the edge
-    fill(spline([(110, 548), (150, 536), (200, 548), (230, 570), (210, 585), (120, 585)]), GRAVY)
-    for x0, y1 in ((150, 700), (190, 650), (222, 760)):
-        stroke([(x0, 585), (x0, y1)], 12, GRAVY)
-        disc(x0, y1 + 4, 10, GRAVY)
-    fill(spline([(110, 1000), (180, 975), (260, 990), (240, 1015), (120, 1018)]), GRAVY)
-    boat = spline([(60, 520), (120, 506), (160, 520), (150, 556), (90, 566), (54, 550)])
+    pool = spline([(150, 535), (215, 522), (262, 545), (272, 585), (130, 590), (118, 562)])
+    stroke(pool, 8, INK, closed=True)
+    # short fat drips down the apron
+    for x0, ln in ((150, 44), (196, 70), (240, 38)):
+        d = spline([(x0 - 15, 584), (x0 + 15, 584), (x0 + 12, 584 + ln), (x0, 596 + ln), (x0 - 12, 584 + ln)])
+        stroke(d, 8, INK, closed=True)
+        fill(d, GRAVY)
+        stroke([(x0 - 5, 594), (x0 - 5, 578 + ln)], 4, GRAVY_HI)
+    fill(pool, GRAVY)
+    stroke(spline([(165, 548), (205, 540), (240, 552)], closed=False), 5, GRAVY_HI)
+    # the gravy boat, knocked on its side, mouth towards us, spout pointing right
+    boat = spline([(40, 520), (90, 500), (150, 506), (190, 520), (215, 512), (205, 538), (175, 562),
+                   (110, 572), (55, 560)])
     shape(boat, WHITE, 6)
-    oval(158, 536, 12, 22, (222, 214, 200), ow=4)
-    stroke(spline([(80, 512), (66, 490), (88, 484)], closed=False), 9, INK)
-
-
-def candle():
-    # a red candle knocked flat, holder on its side
-    shape([(240, 528), (330, 506), (336, 522), (246, 544)], BERRY, 4)
-    oval(234, 540, 14, 20, GOLD, rot=-0.25, ow=4)
-    stroke(spline([(338, 512), (350, 490), (340, 470), (352, 450)], closed=False), 4, (170, 170, 160))
+    oval(150, 538, 30, 22, GRAVY, rot=-0.2, ow=4)          # its open mouth, still full
+    stroke(spline([(50, 525), (22, 515), (20, 545), (46, 552)], closed=False), 9, INK)  # handle
+    stroke([(70, 540), (140, 556)], 4, GOLD)
 
 
 def cracker():
-    for x0, d in ((330, -1), (430, 1)):
-        body = [(x0 - 45, 935), (x0 + 45, 935), (x0 + 45, 965), (x0 - 45, 965)]
-        shape(body, BERRY, 5)
-        stroke([(x0 - 15, 937), (x0 - 15, 963)], 8, GOLD)
-        stroke([(x0 + 15, 937), (x0 + 15, 963)], 8, GOLD)
-        # frayed torn end facing the other half
-        ex = x0 + d * -45
-        torn = [(ex, 932)] + [(ex - d * (10 if k % 2 else 0), 932 + k * 6) for k in range(1, 7)] + [(ex, 968)]
-        fill([(ex + d * 2, 932)] + torn + [(ex + d * 2, 968)], BERRY)
-        # the outer pinched end
-        oe = x0 + d * 45
-        shape([(oe, 938), (oe + d * 28, 926), (oe + d * 28, 974), (oe, 962)], BERRY, 5)
+    # two halves on the lit floor, pulled apart, the torn ends facing each other
+    for x0, y0, d in ((215, 975, -1), (395, 990, 1)):
+        y1 = y0 + 36
+        shape([(x0 - 50, y0), (x0 + 50, y0), (x0 + 50, y1), (x0 - 50, y1)], BERRY, 5)
+        stroke([(x0 - 16, y0 + 3), (x0 - 16, y1 - 3)], 9, GOLD)
+        stroke([(x0 + 16, y0 + 3), (x0 + 16, y1 - 3)], 9, GOLD)
+        oe = x0 + d * 50       # pinched outer end
+        shape([(oe, y0 + 6), (oe + d * 30, y0 - 8), (oe + d * 30, y1 + 8), (oe, y1 - 6)], BERRY, 5)
+        te = x0 - d * 50       # torn zigzag end
+        zig = [(te - d * (12 if k % 2 else 2), y0 + k * 6) for k in range(7)]
+        stroke(zig, 5, INK)
+        fill([(te + d * 4, y0)] + zig + [(te + d * 4, y1)], BERRY)
 
 
 def turkey_parts(cx, cy, s=1.0):
@@ -351,7 +364,7 @@ def turkey_flat(cx, cy, s, col):
 
 CREAM_D = (226, 196, 150)
 NOSE = (34, 22, 18)
-GRAVY = (122, 66, 26)
+GRAVY = (88, 44, 16)
 
 
 def turkey_belly(cx, cy, s, chest):
@@ -386,9 +399,6 @@ def turkey_belly(cx, cy, s, chest):
 
 def dog():
     cx = 690
-    # long shadow thrown left by the door light
-    fill(spline([(560, 960), (820, 960), (840, 1000), (520, 1015), (200, 1010), (120, 985), (220, 960)]),
-         (150, 92, 44))
     # tail curled on the floor to the right
     stroke(spline([(840, 960), (900, 965), (950, 945), (975, 910), (965, 880)], closed=False), 30, INK)
     stroke(spline([(840, 960), (900, 965), (950, 945), (975, 910), (965, 880)], closed=False), 18, FUR)
@@ -413,8 +423,13 @@ def dog():
         stroke([sh, el, pw], 34, INK)
         stroke([sh, el, pw], 22, FUR)
         oval(cx + side * 19, 612, 22, 26, FUR, ow=5)
-    # head
+    # head, tilted: chin up and away from the evidence
+    global XFORM
     hx, hy = 700, 290
+    piv = (700, 400)
+    ca, sa = math.cos(0.16), math.sin(0.16)
+    XFORM = lambda p: (piv[0] + (p[0] - piv[0]) * ca - (p[1] - piv[1]) * sa,
+                       piv[1] + (p[0] - piv[0]) * sa + (p[1] - piv[1]) * ca)
     for side in (-1, 1):  # floppy ears
         ear = spline([(hx + side * 40, hy - 50), (hx + side * 100, hy - 40), (hx + side * 118, hy + 10),
                       (hx + side * 96, hy + 50), (hx + side * 70, hy - 5)])
@@ -443,6 +458,7 @@ def dog():
     crown = [(hx - 42, hy - 70), (hx - 46, hy - 112), (hx - 26, hy - 90), (hx - 12, hy - 120), (hx, hy - 92),
              (hx + 14, hy - 120), (hx + 26, hy - 90), (hx + 46, hy - 112), (hx + 42, hy - 70)]
     shape(crown, GOLD, 5)
+    XFORM = None
 
 
 def main():
@@ -452,7 +468,6 @@ def main():
     table()
     gravy_spill()
     pudding()
-    candle()
     platter()
     cracker()
     dog()
