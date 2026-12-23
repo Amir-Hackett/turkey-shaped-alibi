@@ -196,10 +196,11 @@ def write_png(path, rgb):
 # ---------------------------------------------------------------- scene
 WALL = (29, 58, 44)
 FLOOR = (59, 36, 22)
-LIT = (216, 150, 76)
-FUR = (222, 164, 98)
-FUR_D = (178, 118, 62)
-FUR_S = (196, 138, 78)
+LIT = (238, 194, 124)
+FUR = (204, 128, 62)
+FUR_L = (232, 170, 104)   # stretched belly fur
+FUR_D = (156, 92, 42)
+FUR_S = (182, 110, 50)
 CREAM = (246, 228, 194)
 RED = (184, 30, 40)
 GOLD = (232, 182, 54)
@@ -282,13 +283,19 @@ def table():
 
 
 def platter():
-    px, py = 345, 548
-    oval(px, py, 122, 36, GOLD, ow=6)
-    oval(px, py, 106, 28, WHITE, ow=0)
-    # the ring of gravy where the bird sat, and nothing else but the garnish
-    stroke(ellipse_pts(px + 8, py + 2, 62, 15), 8, GRAVY, closed=True)
-    disc(px + 70, py + 6, 6, GRAVY)
-    holly(px - 70, py - 4, 0.8)
+    """Big platter at the table's end nearest the dog: a film of gravy with a clean, empty patch
+    in exactly the belly's turkey silhouette, where the bird sat."""
+    global XFORM
+    px, py = 330, 528
+    oval(px, py, 162, 74, GOLD, ow=6)
+    oval(px, py, 146, 64, WHITE, ow=0)
+    oval(px, py + 2, 136, 57, GRAVY, ow=0)
+    XFORM = lambda p: (p[0], py + 2 + (p[1] - py - 2) * 0.76)
+    turkey_flat(px, py + 6, 0.34, WHITE)
+    XFORM = None
+    for x0, y0, x1, y1 in ((px - 122, py - 2, px - 108, py - 22), (px + 104, py + 30, px + 120, py + 14)):
+        stroke([(x0, y0), (x1, y1)], 4, GRAVY_HI)
+    holly(px + 132, py + 44, 0.7)
 
 
 def pudding():
@@ -303,23 +310,23 @@ def pudding():
 
 def gravy_spill():
     # tipped gravy boat on the bare wood, gravy across the top and over the edge
-    pool = spline([(150, 535), (215, 522), (262, 545), (272, 585), (130, 590), (118, 562)])
+    pool = spline([(105, 545), (150, 532), (180, 548), (190, 585), (85, 590), (73, 565)])
     stroke(pool, 8, INK, closed=True)
     # short fat drips down the apron
-    for x0, ln in ((150, 44), (196, 70), (240, 38)):
+    for x0, ln in ((100, 44), (140, 70), (178, 38)):
         d = spline([(x0 - 15, 584), (x0 + 15, 584), (x0 + 12, 584 + ln), (x0, 596 + ln), (x0 - 12, 584 + ln)])
         stroke(d, 8, INK, closed=True)
         fill(d, GRAVY)
         stroke([(x0 - 5, 594), (x0 - 5, 578 + ln)], 4, GRAVY_HI)
     fill(pool, GRAVY)
-    stroke(spline([(165, 548), (205, 540), (240, 552)], closed=False), 5, GRAVY_HI)
+    stroke(spline([(110, 552), (140, 545), (165, 556)], closed=False), 5, GRAVY_HI)
     # the gravy boat, knocked on its side, mouth towards us, spout pointing right
-    boat = spline([(40, 520), (90, 500), (150, 506), (190, 520), (215, 512), (205, 538), (175, 562),
-                   (110, 572), (55, 560)])
+    bx = -48
+    boat = spline([(40 + bx + 20, 520), (90 + bx, 500), (150 + bx, 506), (190 + bx, 520), (215 + bx, 512),
+                   (205 + bx, 538), (175 + bx, 562), (110 + bx, 572), (55 + bx + 20, 560)])
     shape(boat, WHITE, 6)
-    oval(150, 538, 30, 22, GRAVY, rot=-0.2, ow=4)          # its open mouth, still full
-    stroke(spline([(50, 525), (22, 515), (20, 545), (46, 552)], closed=False), 9, INK)  # handle
-    stroke([(70, 540), (140, 556)], 4, GOLD)
+    oval(150 + bx, 538, 30, 22, GRAVY, rot=-0.2, ow=4)          # its open mouth, still full
+    stroke([(70 + bx + 10, 540), (140 + bx, 556)], 4, GOLD)
 
 
 def cracker():
@@ -372,25 +379,31 @@ def turkey_flat(cx, cy, s, col):
         fill(p, col)
 
 
-CREAM_D = (226, 196, 150)
+LEG_TOP = 560
+HEAD_S = 1.32          # big head: reads as a dog, and the face survives shrinking
+NECK = (700, 522)      # where the chin sits on the chest
 NOSE = (34, 22, 18)
 GRAVY = (88, 44, 16)
 
 
-def turkey_belly(cx, cy, s, chest):
-    """The belly: a turkey-shaped stretch of cream fur with a fawn rim that flows into the chest."""
+def turkey_belly(cx, cy, s, chest, haunches):
+    """One body: chest, haunches and a belly in the dog's own fur, swollen into a roast-turkey shape.
+    A single ink outline runs round the union; no line where chest meets belly."""
     parts, knobs = turkey_parts(cx, cy, s)
-    for p in parts + knobs:
-        stroke(p, 40, INK, closed=True)
-    stroke(chest, 12, INK, closed=True)
-    for p in parts + knobs:
-        stroke(p, 28, FUR, closed=True)
+    for p in parts + knobs + haunches + [chest]:
+        stroke(p, 14, INK, closed=True)
+    fill(haunches[0], FUR_S)            # far haunch, away from the door
+    fill(haunches[1], FUR)
     fill(chest, FUR)
     for p in parts + knobs:
-        fill(p, CREAM)
+        fill(p, FUR)
+    # stretched fur: lighter in the middle, echoing the bird's body
+    fill([(cx + (x - cx) * 0.74, cy - 12 * s + (y - cy) * 0.74) for x, y in parts[0]], FUR_L)
+    for k in knobs:
+        fill([(x, y) for x, y in k], FUR_L)
     # roundness: a shaded lower crescent on the body
     fill(spline([(cx - 185 * s, cy + 30 * s), (cx, cy + 92 * s), (cx + 185 * s, cy + 30 * s),
-                 (cx + 155 * s, cy + 102 * s), (cx, cy + 127 * s), (cx - 155 * s, cy + 102 * s)]), CREAM_D)
+                 (cx + 155 * s, cy + 102 * s), (cx, cy + 127 * s), (cx - 155 * s, cy + 102 * s)]), FUR_S)
     # creases: the inner arc of each drumstick lobe
     for side in (-1, 1):
         a = math.radians(48)
@@ -412,34 +425,35 @@ def dog():
     # tail curled on the floor to the right
     stroke(spline([(840, 960), (900, 965), (950, 945), (975, 910), (965, 880)], closed=False), 30, INK)
     stroke(spline([(840, 960), (900, 965), (950, 945), (975, 910), (965, 880)], closed=False), 18, FUR)
-    # haunches
-    oval(cx - 150, 905, 80, 62, FUR_S, ow=6)
-    oval(cx + 150, 905, 80, 62, FUR, ow=6)
-    # chest, thin neck and the turkey belly, all one body
-    chest = spline([(cx - 62, 470), (cx - 34, 360), (cx + 34, 360), (cx + 62, 470), (cx + 80, 640),
-                    (cx, 700), (cx - 80, 640)])
-    turkey_belly(cx, 790, 0.9, chest)
+    # chest, haunches and the turkey belly, all one body
+    haunches = [ellipse_pts(cx - 150, 905, 80, 62), ellipse_pts(cx + 150, 905, 80, 62)]
+    chest = spline([(cx - 72, 565), (cx - 50, 500), (cx + 50, 500), (cx + 72, 565), (cx + 86, 650),
+                    (cx, 705), (cx - 86, 650)])
+    turkey_belly(cx, 790, 0.9, chest, haunches)
     # hind feet, long, in front (the one away from the door a shade darker)
     for side in (-1, 1):
         fx = cx + side * 110
         oval(fx, 970, 62, 24, FUR if side > 0 else FUR_S, ow=6)
         for t in (-1, 0, 1):
             stroke([(fx + side * 30 + t * 14, 958), (fx + side * 34 + t * 14, 978)], 4, INK)
-    # front legs: thin, bent, paws held together on the belly top
+    # front legs: thin, paws resting together on top of the belly
     for side in (-1, 1):
-        sh = (cx + side * 50, 450)
-        el = (cx + side * 78, 560)
-        pw = (cx + side * 20, 600)
+        sh = (cx + side * 46, LEG_TOP)
+        el = (cx + side * 72, (LEG_TOP + 700) / 2)
+        pw = (cx + side * 26, 700)
         stroke([sh, el, pw], 34, INK)
         stroke([sh, el, pw], 22, FUR)
-        oval(cx + side * 19, 612, 22, 26, FUR, ow=5)
+        oval(cx + side * 26, 706, 28, 19, FUR, ow=5)
+        for t in (-1, 1):
+            stroke([(cx + side * 26 + t * 9, 712), (cx + side * 26 + t * 9, 722)], 4, INK)
     # head, tilted: chin up and away from the evidence
     global XFORM
     hx, hy = 700, 290
     piv = (700, 400)
-    ca, sa = math.cos(0.16), math.sin(0.16)
-    XFORM = lambda p: (piv[0] + (p[0] - piv[0]) * ca - (p[1] - piv[1]) * sa,
-                       piv[1] + (p[0] - piv[0]) * sa + (p[1] - piv[1]) * ca)
+    tilt = 0.16
+    ca, sa = math.cos(tilt) * HEAD_S, math.sin(tilt) * HEAD_S
+    XFORM = lambda p: (NECK[0] + (p[0] - piv[0]) * ca - (p[1] - piv[1]) * sa,
+                       NECK[1] + (p[0] - piv[0]) * sa + (p[1] - piv[1]) * ca)
     for side in (-1, 1):  # floppy ears
         ear = spline([(hx + side * 40, hy - 50), (hx + side * 100, hy - 40), (hx + side * 118, hy + 10),
                       (hx + side * 96, hy + 50), (hx + side * 70, hy - 5)])
@@ -463,10 +477,13 @@ def dog():
         disc(ex + 9, hy - 31, 12, NOSE)
         disc(ex + 13, hy - 35, 4, (255, 255, 255))
         inner = 1 if ex < hx else -1   # inner end of each brow lifted: wide-eyed innocence
-        stroke(spline([(ex - 20 * inner, hy - 52), (ex, hy - 60), (ex + 18 * inner, hy - 68)], closed=False), 6, INK)
+        stroke(spline([(ex - 20 * inner, hy - 48), (ex, hy - 55), (ex + 18 * inner, hy - 62)], closed=False), 6, INK)
     # paper crown, perfectly straight
     crown = [(hx - 42, hy - 70), (hx - 46, hy - 112), (hx - 26, hy - 90), (hx - 12, hy - 120), (hx, hy - 92),
              (hx + 14, hy - 120), (hx + 26, hy - 90), (hx + 46, hy - 112), (hx + 42, hy - 70)]
+    # counter-rotate so the crown sits level while the head tilts
+    cc, cs, ox, oy = math.cos(-tilt), math.sin(-tilt), hx, hy - 74
+    crown = [(ox + (x - ox) * cc - (y - oy) * cs, oy + (x - ox) * cs + (y - oy) * cc) for x, y in crown]
     shape(crown, GOLD, 5)
     XFORM = None
 
