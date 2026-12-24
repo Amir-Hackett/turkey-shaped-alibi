@@ -1,7 +1,8 @@
-"""The Turkey-Shaped Alibi: a dog, a ruined Christmas dinner and a suspicious belly.
+"""Who, me? A dog at the Christmas table, the turkey stripped to its ribs, the evidence all over him.
 
-Draws the picture with its own scanline rasteriser (2x supersampled, box-downsampled)
-and writes /output/entry.png with the standard library only. Deterministic.
+Paints the picture with its own scanline rasteriser (nested fills for shading, ring washes for soft
+shadows and glow, sampled-colour fur strokes; 2x supersampled, box-downsampled) and writes
+/output/entry.png with the standard library only. Deterministic: no clock, a fixed-seed generator.
 """
 import math
 import os
@@ -15,21 +16,12 @@ buf = bytearray(SW * SH * 3)
 
 
 # ---------------------------------------------------------------- rasteriser
-XFORM = None  # optional point transform (used to tilt the dog's head)
-
-
-def shade_lut(f):
-    return bytes(min(255, int(v * f + 0.5)) for v in range(256))
-
-
 def fill(pts, col, lut=None):
     """Fill a polygon (even-odd) given in 1024-space coordinates.
     With lut, the covered pixels are remapped through it instead (shade or glow)."""
     grad = callable(col)
     rgb = bytes(col) if (col is not None and not grad) else b""
     per_ch = isinstance(lut, tuple)
-    if XFORM is not None:
-        pts = [XFORM(p) for p in pts]
     edges = []
     n = len(pts)
     for i in range(n):
@@ -371,18 +363,6 @@ def write_png(path, rgb):
 
 
 # ---------------------------------------------------------------- scene
-WALL = (29, 58, 44)
-FLOOR = (59, 36, 22)
-LIT = (238, 194, 124)
-FUR = (204, 128, 62)
-FUR_L = (232, 170, 104)   # stretched belly fur
-FUR_D = (156, 92, 42)
-FUR_S = (182, 110, 50)
-CREAM = (246, 228, 194)
-RED = (184, 30, 40)
-GOLD = (232, 182, 54)
-
-
 TABLE_Y = 600          # back edge of the tablecloth
 WARM = (255, 196, 120)
 
@@ -419,52 +399,6 @@ def room():
         fill(ellipse_pts(x, y + 10, 8, 8), None, screen_lut(col, 0.8))
     # warm light spilling in from the left (the door has just opened)
     glow(-60, 330, 640, WARM, 0.32, n=14, ry=520)
-
-
-WOOD = (164, 104, 58)
-WOOD_D = (112, 66, 34)
-GRAVY_HI = (168, 104, 52)
-RED_D = (130, 18, 28)
-GREEN = (46, 140, 64)
-GREEN_D = (24, 92, 42)
-BERRY = (214, 30, 36)
-WHITE = (250, 247, 238)
-
-
-def lights():
-    wire = spline([(-20, 30), (180, 78), (380, 40), (600, 82), (820, 36), (1044, 72)], closed=False, steps=16)
-    stroke(wire, 5, (20, 30, 22))
-    cols = [(255, 70, 60), (255, 214, 70), (90, 220, 110), (90, 170, 255)]
-    for i in range(1, len(wire) - 1, 7):
-        x, y = wire[i]
-        col = cols[(i // 7) % 4]
-        disc(x, y + 20, 22, tuple(int(c * 0.35 + w * 0.65) for c, w in zip(col, WALL)))
-        oval(x, y + 18, 9, 14, col, ow=3)
-
-
-def wreath():
-    x, y = 170, 250
-    stroke(ellipse_pts(x, y, 78, 78), 52, INK, closed=True)
-    stroke(ellipse_pts(x, y, 78, 78), 40, GREEN_D, closed=True)
-    for i in range(14):
-        t = 2 * math.pi * i / 14
-        oval(x + 78 * math.cos(t), y + 78 * math.sin(t), 20, 12, GREEN, rot=t + 1.2, ow=0)
-    for i in range(5):
-        t = 2 * math.pi * i / 5 + 0.4
-        disc(x + 80 * math.cos(t), y + 80 * math.sin(t), 9, BERRY)
-    shape([(x, y + 78), (x - 46, y + 56), (x - 46, y + 100)], BERRY, 4)
-    shape([(x, y + 78), (x + 46, y + 56), (x + 46, y + 100)], BERRY, 4)
-    disc(x, y + 78, 12, RED_D)
-
-
-def holly(x, y, s=1.0):
-    for d in (-1, 1):
-        leaf = spline([(x, y), (x + d * 18 * s, y - 14 * s), (x + d * 36 * s, y - 10 * s), (x + d * 52 * s, y - 20 * s),
-                       (x + d * 46 * s, y + 2 * s), (x + d * 30 * s, y + 8 * s), (x + d * 14 * s, y + 6 * s)])
-        shape(leaf, GREEN, 4)
-    for bx, by in ((-8, -6), (8, -6), (0, 6)):
-        disc(x + bx * s, y + by * s, 9 * s, INK)
-        disc(x + bx * s, y + by * s, 7 * s, BERRY)
 
 
 LINEN = [(196, 180, 162), (232, 220, 202), (250, 244, 232)]
@@ -554,129 +488,7 @@ def platter():
         oval(sx, sy, rr, rr * 0.7, (150, 82, 40), ow=3)
 
 
-def pudding():
-    x, y = 66, 425
-    shape(spline([(x - 58, y + 40), (x - 50, y - 15), (x, y - 40), (x + 50, y - 15), (x + 58, y + 40)]),
-          (84, 40, 22), 6)
-    shape(spline([(x - 44, y - 16), (x, y - 38), (x + 44, y - 16), (x + 30, y), (x + 18, y - 8), (x + 2, y + 6),
-                  (x - 14, y - 8), (x - 32, y + 2)]), WHITE, 4)
-    oval(x, y + 44, 66, 12, GOLD, ow=5)
-    holly(x, y - 40, 0.9)
-
-
-def gravy_spill():
-    # tipped gravy boat on the bare wood, gravy across the top and over the edge
-    pool = spline([(105, 545), (150, 532), (180, 548), (190, 585), (85, 590), (73, 565)])
-    stroke(pool, 8, INK, closed=True)
-    # short fat drips down the apron
-    for x0, ln in ((100, 44), (140, 70), (178, 38)):
-        d = spline([(x0 - 15, 584), (x0 + 15, 584), (x0 + 12, 584 + ln), (x0, 596 + ln), (x0 - 12, 584 + ln)])
-        stroke(d, 8, INK, closed=True)
-        fill(d, GRAVY)
-        stroke([(x0 - 5, 594), (x0 - 5, 578 + ln)], 4, GRAVY_HI)
-    fill(pool, GRAVY)
-    stroke(spline([(110, 552), (140, 545), (165, 556)], closed=False), 5, GRAVY_HI)
-    # the gravy boat, knocked on its side, mouth towards us, spout pointing right
-    bx = -48
-    boat = spline([(40 + bx + 20, 520), (90 + bx, 500), (150 + bx, 506), (190 + bx, 520), (215 + bx, 512),
-                   (205 + bx, 538), (175 + bx, 562), (110 + bx, 572), (55 + bx + 20, 560)])
-    shape(boat, WHITE, 6)
-    oval(150 + bx, 538, 30, 22, GRAVY, rot=-0.2, ow=4)          # its open mouth, still full
-    stroke([(70 + bx + 10, 540), (140 + bx, 556)], 4, GOLD)
-
-
-def cracker():
-    # two halves on the lit floor, pulled apart, the torn ends facing each other
-    for x0, y0, d in ((215, 975, -1), (395, 990, 1)):
-        y1 = y0 + 36
-        shape([(x0 - 50, y0), (x0 + 50, y0), (x0 + 50, y1), (x0 - 50, y1)], BERRY, 5)
-        stroke([(x0 - 16, y0 + 3), (x0 - 16, y1 - 3)], 9, GOLD)
-        stroke([(x0 + 16, y0 + 3), (x0 + 16, y1 - 3)], 9, GOLD)
-        oe = x0 + d * 50       # pinched outer end
-        shape([(oe, y0 + 6), (oe + d * 30, y0 - 8), (oe + d * 30, y1 + 8), (oe, y1 - 6)], BERRY, 5)
-        te = x0 - d * 50       # torn zigzag end
-        zig = [(te - d * (12 if k % 2 else 2), y0 + k * 6) for k in range(7)]
-        stroke(zig, 5, INK)
-        fill([(te + d * 4, y0)] + zig + [(te + d * 4, y1)], BERRY)
-
-
-def turkey_parts(cx, cy, s=1.0):
-    """Polygons whose union is a roast-turkey silhouette: plump body, two drumsticks up and out."""
-    parts = []
-    # plump body, a little wider at the bottom
-    body = spline([(cx, cy - 105 * s), (cx + 120 * s, cy - 92 * s), (cx + 200 * s, cy + 5 * s),
-                   (cx + 160 * s, cy + 105 * s), (cx, cy + 128 * s), (cx - 160 * s, cy + 105 * s),
-                   (cx - 200 * s, cy + 5 * s), (cx - 120 * s, cy - 92 * s)])
-    parts.append(body)
-    knobs = []
-    for side in (-1, 1):
-        a = math.radians(48)
-        ux, uy = side * math.sin(a), -math.cos(a)      # along the drumstick, up and out
-        px, py = -uy, ux                                # across it
-        bx, by = cx + side * 108 * s, cy - 25 * s       # where it joins the body
-        meat = ellipse_pts(bx + ux * 50 * s, by + uy * 50 * s, 88 * s, 60 * s, math.atan2(uy, ux))
-        parts.append(meat)
-        # narrow shank
-        sx0, sy0 = bx + ux * 118 * s, by + uy * 118 * s
-        sx1, sy1 = bx + ux * 172 * s, by + uy * 172 * s
-        w0, w1 = 28 * s, 16 * s
-        parts.append([(sx0 + px * w0, sy0 + py * w0), (sx1 + px * w1, sy1 + py * w1),
-                      (sx1 - px * w1, sy1 - py * w1), (sx0 - px * w0, sy0 - py * w0)])
-        # knuckle: two round bumps at the end
-        kx, ky = bx + ux * 188 * s, by + uy * 188 * s
-        for k in (-1, 1):
-            knobs.append(ellipse_pts(kx + px * k * 14 * s, ky + py * k * 14 * s, 19 * s, 19 * s))
-    return parts, knobs
-
-
-def turkey_flat(cx, cy, s, col):
-    parts, knobs = turkey_parts(cx, cy, s)
-    for p in parts + knobs:
-        fill(p, col)
-
-
-LEG_TOP = 560
-HEAD_S = 1.32          # big head: reads as a dog, and the face survives shrinking
-NECK = (700, 522)      # where the chin sits on the chest
-NOSE = (34, 22, 18)
-GRAVY = (88, 44, 16)
-
-
-def turkey_belly(cx, cy, s, chest, haunches):
-    """One body: chest, haunches and a belly in the dog's own fur, swollen into a roast-turkey shape.
-    A single ink outline runs round the union; no line where chest meets belly."""
-    parts, knobs = turkey_parts(cx, cy, s)
-    for p in parts + knobs + haunches + [chest]:
-        stroke(p, 14, INK, closed=True)
-    fill(haunches[0], FUR_S)            # far haunch, away from the door
-    fill(haunches[1], FUR)
-    fill(chest, FUR)
-    for p in parts + knobs:
-        fill(p, FUR)
-    # stretched fur: lighter in the middle, echoing the bird's body
-    fill([(cx + (x - cx) * 0.74, cy - 12 * s + (y - cy) * 0.74) for x, y in parts[0]], FUR_L)
-    for k in knobs:
-        fill([(x, y) for x, y in k], FUR_L)
-    # roundness: a shaded lower crescent on the body
-    fill(spline([(cx - 185 * s, cy + 30 * s), (cx, cy + 92 * s), (cx + 185 * s, cy + 30 * s),
-                 (cx + 155 * s, cy + 102 * s), (cx, cy + 127 * s), (cx - 155 * s, cy + 102 * s)]), FUR_S)
-    # creases: the inner arc of each drumstick lobe
-    for side in (-1, 1):
-        a = math.radians(48)
-        ux, uy = side * math.sin(a), -math.cos(a)
-        bx, by = cx + side * 108 * s, cy - 25 * s
-        mx, my = bx + ux * 50 * s, by + uy * 50 * s
-        rot = math.atan2(uy, ux)
-        c, sn = math.cos(rot), math.sin(rot)
-        arc = []
-        for d in range(115, 250, 9) if side > 0 else range(110, 246, 9):
-            t = math.radians(d)
-            x, y = 88 * s * math.cos(t), 60 * s * math.sin(t)
-            arc.append((mx + x * c - y * sn, my + x * sn + y * c))
-        stroke(arc, 7, INK)
-
-
-WINE = [(70, 0, 14), (130, 8, 30), (196, 40, 66)]
+WINE =[(70, 0, 14), (130, 8, 30), (196, 40, 66)]
 CERAMIC = [(176, 170, 162), (236, 232, 224), (255, 254, 250)]
 GRAVY3 = [(60, 28, 10), (112, 60, 24), (168, 108, 56)]
 
@@ -755,19 +567,27 @@ def mess():
     # wine glass knocked over on the right, its wine across the cloth
     pool(lumpy(860, 770, 150, 62, 3), WINE)
     gx, gy = 850, 690
-    glass_bowl = spline([(gx - 70, gy - 36), (gx - 10, gy - 48), (gx + 30, gy - 30), (gx + 30, gy + 30),
-                         (gx - 10, gy + 48), (gx - 70, gy + 36)])
-    stroke(glass_bowl, 6, (90, 70, 70), closed=True)
-    fill(glass_bowl, None, mix_lut((255, 250, 245), 0.35))
-    fill(ellipse_pts(gx + 30, gy, 14, 30), None, mix_lut(WINE[1], 0.6))
-    stroke([(gx - 70, gy), (gx - 150, gy - 6)], 10, (210, 205, 200))
-    stroke([(gx - 154, gy - 40), (gx - 148, gy + 34)], 10, (210, 205, 200))
-    stroke([(gx - 50, gy - 26), (gx - 6, gy - 34)], 5, (255, 255, 255))
+    soft(ellipse_pts(gx - 40, gy + 44, 120, 12), mix_lut, SHADOW, 0.3, grow=10)
+    # foot and stem, pointing back left
+    foot = ellipse_pts(gx - 150, gy + 2, 12, 40, 0.05)
+    stroke(foot, 8, (70, 50, 54), closed=True)
+    fill(foot, (226, 224, 222))
+    stroke([(gx - 146, gy + 2), (gx - 70, gy)], 18, (70, 50, 54))
+    stroke([(gx - 146, gy + 2), (gx - 70, gy)], 9, (232, 230, 228))
+    # the bowl on its side, mouth to the right where the wine ran out
+    glass_bowl = spline([(gx - 76, gy - 8), (gx - 44, gy - 44), (gx + 6, gy - 56), (gx + 34, gy - 46),
+                         (gx + 34, gy + 46), (gx + 6, gy + 56), (gx - 44, gy + 44), (gx - 76, gy + 8)])
+    stroke(glass_bowl, 7, (70, 50, 54), closed=True)
+    fill(glass_bowl, None, mix_lut((236, 240, 244), 0.4))
+    fill(spline([(gx - 60, gy + 22), (gx - 20, gy + 40), (gx + 30, gy + 44), (gx + 30, gy + 20), (gx - 30, gy + 14)]),
+         None, mix_lut(WINE[1], 0.75))
+    rim = ellipse_pts(gx + 34, gy, 14, 46)
+    stroke(rim, 6, (70, 50, 54), closed=True)
+    fill(rim, None, mix_lut(WINE[2], 0.35))
+    stroke(spline([(gx - 54, gy - 22), (gx - 20, gy - 40), (gx + 14, gy - 42)], closed=False), 7, (255, 255, 255))
     # gravy boat on its side on the left, gravy everywhere
     pool(lumpy(190, 750, 150, 54, 5), GRAVY3)
-    # the boat lies on its side: foot to the left, open mouth facing us, spout to the right, handle on top
-    stroke(spline([(120, 664), (140, 626), (184, 622), (196, 650)], closed=False), 22, INK)
-    stroke(spline([(120, 664), (140, 626), (184, 622), (196, 650)], closed=False), 12, CERAMIC[1])
+    # the boat lies on its side: foot to the left, open mouth facing us, spout to the right
     boat = spline([(60, 690), (100, 656), (190, 650), (250, 662), (306, 648), (290, 680), (250, 712), (150, 728),
                    (84, 720)])
     painted(boat, CERAMIC, ow=5, hot=(-0.3, -0.5))
@@ -971,6 +791,7 @@ def main():
     paws()
     dog_head()
     raised_paw()
+    glow(110, 440, 620, WARM, 0.16, ry=520)    # candlelight warming the dog's near side
     vignette()
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
     os.makedirs(out_dir, exist_ok=True)
