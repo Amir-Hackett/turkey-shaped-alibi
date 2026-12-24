@@ -25,7 +25,9 @@ def shade_lut(f):
 def fill(pts, col, lut=None):
     """Fill a polygon (even-odd) given in 1024-space coordinates.
     With lut, the covered pixels are remapped through it instead (shade or glow)."""
-    rgb = bytes(col) if col is not None else b""
+    grad = callable(col)
+    rgb = bytes(col) if (col is not None and not grad) else b""
+    per_ch = isinstance(lut, tuple)
     if XFORM is not None:
         pts = [XFORM(p) for p in pts]
     edges = []
@@ -59,6 +61,8 @@ def fill(pts, col, lut=None):
         active = [e for e in active if e[1] > row]
         xs = sorted(e[2] + (row - e[0]) * e[3] for e in active)
         base = row * SW * 3
+        if grad:
+            rgb = bytes(col(row / SS))
         for k in range(0, len(xs) - 1, 2):
             a = math.ceil(xs[k] - 0.5)
             b = math.ceil(xs[k + 1] - 0.5)
@@ -69,6 +73,10 @@ def fill(pts, col, lut=None):
             if b > a:
                 if lut is None:
                     buf[base + a * 3:base + b * 3] = rgb * (b - a)
+                elif per_ch:
+                    for c in range(3):
+                        s = slice(base + a * 3 + c, base + b * 3, 3)
+                        buf[s] = buf[s].translate(lut[c])
                 else:
                     buf[base + a * 3:base + b * 3] = buf[base + a * 3:base + b * 3].translate(lut)
         row += 1
@@ -149,6 +157,116 @@ def rect(x0, y0, x1, y1, col):
     fill([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], col)
 
 
+# ---------------------------------------------------------------- painting helpers
+class Rng:
+    """Small deterministic LCG, so two runs draw the same strokes."""
+    def __init__(self, seed):
+        self.s = seed & 0xFFFFFFFF
+
+    def r(self):
+        self.s = (self.s * 1664525 + 1013904223) & 0xFFFFFFFF
+        return self.s / 4294967296.0
+
+    def u(self, a, b):
+        return a + (b - a) * self.r()
+
+
+def lerp(a, b, t):
+    return tuple(int(x + (y - x) * t + 0.5) for x, y in zip(a, b))
+
+
+def ramp(cols, t):
+    """Piecewise colour ramp over a list of colours, t in 0..1."""
+    t = min(max(t, 0.0), 1.0) * (len(cols) - 1)
+    i = min(int(t), len(cols) - 2)
+    return lerp(cols[i], cols[i + 1], t - i)
+
+
+_LUTS = {}
+
+
+def screen_lut(col, a):
+    """Per-channel LUT: screen-blend toward col by a (light, glow)."""
+    key = ("s", col, round(a, 4))
+    if key not in _LUTS:
+        _LUTS[key] = tuple(bytes(min(255, int(255 - (255 - v) * (1 - a * c / 255) + 0.5)) for v in range(256))
+                           for c in col)
+    return _LUTS[key]
+
+
+def mix_lut(col, a):
+    """Per-channel LUT: blend toward col by a (tinted shadow, translucent wash)."""
+    key = ("m", col, round(a, 4))
+    if key not in _LUTS:
+        _LUTS[key] = tuple(bytes(int(v + (c - v) * a + 0.5) for v in range(256)) for c in col)
+    return _LUTS[key]
+
+
+def centroid(pts):
+    return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+
+
+def scaled(pts, f, cx, cy, ox=0.0, oy=0.0):
+    return [(cx + ox + (x - cx) * f, cy + oy + (y - cy) * f) for x, y in pts]
+
+
+def shaded(pts, cols, hot=(-0.3, -0.35), n=16, fmin=0.22, c=None):
+    """Painted volume: nested fills from the rim (cols[0], shadow) to a hot spot offset toward
+    the light (cols[-1]). hot is in units of the shape's half size."""
+    cx, cy = c or centroid(pts)
+    rx = max(abs(x - cx) for x, _ in pts)
+    ry = max(abs(y - cy) for _, y in pts)
+    n = max(n, int(max(rx, ry) * (1 - fmin) / 3))        # enough rings that no band shows
+    lim = 0.85 * (1 - fmin)                               # keep the hot spot inside the shape
+    hot = (max(-lim, min(lim, hot[0])), max(-lim, min(lim, hot[1])))
+    for k in range(n + 1):
+        t = k / n
+        f = 1 - t * (1 - fmin)
+        fill(scaled(pts, f, cx, cy, hot[0] * rx * t, hot[1] * ry * t), ramp(cols, t ** 0.8))
+
+
+def ring(outer, inner):
+    """One even-odd polygon covering outer minus inner (the bridge edges cancel)."""
+    return outer + [outer[0], inner[0]] + inner[1:] + [inner[0]]
+
+
+def soft(pts, lut_fn, col, strength, grow=18, n=8, c=None):
+    """Wash a shape at full strength, fading to nothing over `grow` px outside it.
+    Each pixel is touched once, so faint washes do not round away."""
+    cx, cy = c or centroid(pts)
+    r = max(math.hypot(x - cx, y - cy) for x, y in pts) or 1
+    n = max(n, int(grow / 2))
+    fill(pts, None, lut_fn(col, strength))
+    prev = pts
+    for k in range(1, n + 1):
+        cur = scaled(pts, 1 + grow * k / n / r, cx, cy)
+        fill(ring(cur, prev), None, lut_fn(col, strength * (1 - (k - 0.5) / n)))
+        prev = cur
+
+
+def glow(cx, cy, r, col, strength, n=12, ry=None):
+    """Radial light, strongest at the centre, smooth falloff; each pixel touched once."""
+    ry = ry or r
+    n = max(n, int(max(r, ry) / 6))
+    npts = max(24, int((r + ry) * 0.6))
+    prev = None
+    for k in range(n):
+        f = 1 - k / n
+        cur = ellipse_pts(cx, cy, r * f, ry * f, n=npts)
+        if prev is not None:
+            u = 1 - (k - 0.5) / n
+            fill(ring(prev, cur), None, screen_lut(col, strength * (1 - u) ** 2))
+        prev = cur
+    fill(prev, None, screen_lut(col, strength * (1 - 0.5 / n) ** 2))
+
+
+def hair(x, y, ang, ln, w, col):
+    """One tapered fur stroke."""
+    ux, uy = math.cos(ang), math.sin(ang)
+    px, py = -uy * w / 2, ux * w / 2
+    fill([(x + px, y + py), (x + ux * ln, y + uy * ln), (x - px, y - py)], col)
+
+
 # ---------------------------------------------------------------- output
 def downsample():
     """2x2 box filter via packed big-integer lane arithmetic."""
@@ -172,12 +290,35 @@ def downsample():
     return out
 
 
+def _diff(cur, prev):
+    """Bytewise (cur - prev) mod 256, via 16-bit lanes in one big integer."""
+    n = len(cur)
+    wa = bytearray(2 * n)
+    wb = bytearray(2 * n)
+    wa[1::2] = cur
+    wb[1::2] = prev
+    d = int.from_bytes(wa, "big") + int.from_bytes(b"\x01\x00" * n, "big") - int.from_bytes(wb, "big")
+    return d.to_bytes(2 * n, "big")[1::2]
+
+
 def write_png(path, rgb):
-    raw = bytearray()
     stride = W * 3
-    for y in range(H):
-        raw.append(0)
-        raw += rgb[y * stride:(y + 1) * stride]
+    rows = [bytes(rgb[y * stride:(y + 1) * stride]) for y in range(H)]
+    zero = bytes(stride)
+    best = None
+    for ftype in (0, 1, 2):        # none, Sub and Up; keep whichever compresses smallest
+        raw = bytearray()
+        for y in range(H):
+            cur = rows[y]
+            raw.append(ftype)
+            if ftype == 0:
+                raw += cur
+                continue
+            prev = (b"\x00\x00\x00" + cur[:-3]) if ftype == 1 else (rows[y - 1] if y else zero)
+            raw += _diff(cur, prev)
+        z = zlib.compress(bytes(raw), 9)
+        if best is None or len(z) < len(best):
+            best = z
 
     def chunk(tag, data):
         c = tag + data
@@ -185,7 +326,7 @@ def write_png(path, rgb):
 
     png = b"\x89PNG\r\n\x1a\n"
     png += chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
-    png += chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+    png += chunk(b"IDAT", best)
     png += chunk(b"IEND", b"")
     tmp = path + ".part"
     with open(tmp, "wb") as f:
@@ -206,17 +347,42 @@ RED = (184, 30, 40)
 GOLD = (232, 182, 54)
 
 
+TABLE_Y = 600          # back edge of the tablecloth
+WARM = (255, 196, 120)
+
+
 def room():
-    rect(0, 0, W, 612, WALL)
-    # the door has just opened off to the right: light on the back wall and a long wedge on the floor
-    fill([(1024, 110), (1024, 612), (700, 612), (800, 150)], (54, 102, 72))
-    rect(0, 598, W, 616, (22, 40, 30))
-    rect(0, 616, W, H, FLOOR)
-    fill([(1024, 625), (1024, 1024), (120, 1024), (700, 625)], LIT)
-    fill([(1024, 640), (1024, 1024), (700, 1024), (860, 640)], None, shade_lut(1.12))
-    # the dog's long shadow thrown left, toward the table
-    fill(spline([(560, 960), (820, 960), (840, 1000), (520, 1015), (200, 1010), (120, 985), (220, 960)]),
-         (150, 92, 44))
+    """Dim wine-red dining room, a blurred tree with bokeh lights behind, warm light from the left."""
+    rect(0, 0, W, TABLE_Y + 4, lambda y: ramp([(52, 26, 34), (66, 30, 36), (40, 20, 26)], y / TABLE_Y))
+    # wainscot rail
+    rect(0, 440, W, 452, (34, 16, 20))
+    rect(0, 452, W, TABLE_Y + 4, (46, 22, 28))
+    # out-of-focus tree, back right
+    tree = spline([(860, 20), (930, 160), (905, 170), (990, 310), (960, 318), (1060, 470), (1060, 600),
+                   (690, 600), (700, 470), (760, 330), (735, 320), (800, 180), (780, 170)])
+    fill(tree, (26, 52, 40))
+    shaded(tree, [(22, 44, 34), (34, 72, 52), (46, 92, 62)], hot=(-0.3, 0.1), n=10, fmin=0.4)
+    soft(tree, mix_lut, (52, 28, 34), 0.35, grow=30, n=6)
+    r = Rng(7)
+    bok = [(255, 190, 90), (255, 110, 80), (255, 230, 150), (120, 200, 255), (255, 150, 60)]
+    for i in range(26):
+        t = r.r()
+        y = 60 + t * 520
+        half = 30 + t * 210
+        x = 880 + r.u(-half, half) * 0.95
+        col = bok[i % len(bok)]
+        rr = r.u(10, 20)
+        glow(x, y, rr * 2.6, col, 0.35, n=6)
+        fill(ellipse_pts(x, y, rr, rr), None, screen_lut(col, 0.55))
+    # a garland of soft lights along the top
+    wire = spline([(-20, 40), (200, 92), (420, 50), (640, 96), (860, 46), (1044, 84)], closed=False, steps=16)
+    for i in range(3, len(wire) - 1, 9):
+        x, y = wire[i]
+        col = bok[(i // 9) % 4]
+        glow(x, y + 10, 34, col, 0.4, n=6)
+        fill(ellipse_pts(x, y + 10, 8, 8), None, screen_lut(col, 0.8))
+    # warm light spilling in from the left (the door has just opened)
+    glow(-60, 330, 640, WARM, 0.32, n=14, ry=520)
 
 
 WOOD = (164, 104, 58)
@@ -265,37 +431,91 @@ def holly(x, y, s=1.0):
         disc(x + bx * s, y + by * s, 7 * s, BERRY)
 
 
+LINEN = [(196, 180, 162), (232, 220, 202), (250, 244, 232)]
+
+
 def table():
-    # legs and apron on the bare (left) end
-    shape([(26, 600), (56, 600), (52, 905), (30, 905)], WOOD_D, 5)
-    shape([(-10, 470), (430, 470), (470, 585), (-10, 585)], WOOD, 6)
-    shape([(-10, 585), (470, 585), (470, 618), (-10, 618)], WOOD_D, 6)
-    # the cloth, dragged half off towards the dog
-    top = [(205, 470), (430, 470), (470, 585), (255, 585)]
-    drape = spline([(255, 585), (330, 586), (470, 585), (520, 700), (600, 860), (640, 975), (520, 1000),
-                    (380, 985), (310, 920), (300, 780)])
-    shape(drape, RED, 6)
-    shape(top, RED, 6)
-    for f in ((350, 600, 380, 960), (430, 600, 500, 960), (520, 690, 590, 960)):
-        stroke([(f[0], f[1]), (f[2], f[3])], 14, RED_D)
-    stroke(spline([(310, 920), (380, 985), (520, 1000), (640, 975)], closed=False), 12, GOLD)
-    stroke([(205, 470), (255, 585)], 10, GOLD)
+    """White linen cloth from the back edge to the bottom of the frame, lit from the left."""
+    rect(0, TABLE_Y, W, H, lambda y: ramp(LINEN[1:], (y - TABLE_Y) / (H - TABLE_Y)))
+    # back edge: a thin shadowed fold where the cloth turns down behind
+    rect(0, TABLE_Y, W, TABLE_Y + 6, (170, 150, 132))
+    # light from the left, falling off to the right and to the corners
+    glow(80, 780, 620, WARM, 0.28, n=12, ry=360)
+    fill([(1024, TABLE_Y), (1024, H), (640, H), (900, TABLE_Y)], None, mix_lut((120, 96, 92), 0.10))
+    fill([(1024, TABLE_Y), (1024, H), (820, H), (980, TABLE_Y)], None, mix_lut((120, 96, 92), 0.10))
+
+
+BONE = [(150, 124, 92), (226, 208, 176), (255, 246, 226)]
+SHADOW = (60, 30, 24)
+PX, PY = 512, 850      # platter centre
+
+
+CRAN = [(96, 4, 20), (176, 14, 40), (226, 60, 80)]
+
+
+def sauce_blob(x, y, rx, ry, rot=0.0):
+    """A glossy dollop of cranberry sauce: lumpy, shaded, with a wet highlight."""
+    pts = lumpy(x, y, rx, ry, int(x * 7 + y), k=0.12)
+    if rot:
+        c, s = math.cos(rot), math.sin(rot)
+        pts = [(x + (px - x) * c - (py - y) * s, y + (px - x) * s + (py - y) * c) for px, py in pts]
+    soft(pts, mix_lut, CRAN[1], 0.82, grow=max(4, rx * 0.3))
+    soft(scaled(pts, 0.55, x, y, rx * 0.15, ry * 0.2), mix_lut, CRAN[0], 0.35, grow=3)
+    fill(ellipse_pts(x - rx * 0.35, y - ry * 0.4, max(2, rx * 0.22), max(1.5, ry * 0.14), -0.3), (255, 200, 208))
+
+
+def bone_stroke(pts, w):
+    stroke(pts, w + 8, INK)
+    stroke(pts, w, BONE[1])
+    stroke([(x - w * 0.18, y - w * 0.18) for x, y in pts], w * 0.4, BONE[2])
 
 
 def platter():
-    """Big platter at the table's end nearest the dog: a film of gravy with a clean, empty patch
-    in exactly the belly's turkey silhouette, where the bird sat."""
-    global XFORM
-    px, py = 330, 528
-    oval(px, py, 162, 74, GOLD, ow=6)
-    oval(px, py, 146, 64, WHITE, ow=0)
-    oval(px, py + 2, 136, 57, GRAVY, ow=0)
-    XFORM = lambda p: (p[0], py + 2 + (p[1] - py - 2) * 0.76)
-    turkey_flat(px, py + 6, 0.34, WHITE)
-    XFORM = None
-    for x0, y0, x1, y1 in ((px - 122, py - 2, px - 108, py - 22), (px + 104, py + 30, px + 120, py + 14)):
-        stroke([(x0, y0), (x1, y1)], 4, GRAVY_HI)
-    holly(px + 132, py + 44, 0.7)
+    """The stripped bird: a bare rib cage on a gold-rimmed platter, centre front."""
+    rim = ellipse_pts(PX, PY, 318, 124)
+    soft(ellipse_pts(PX + 14, PY + 18, 318, 124), mix_lut, SHADOW, 0.45, grow=26, n=8)
+    stroke(rim, 8, INK, closed=True)
+    shaded(rim, [(140, 92, 26), (214, 164, 58), (255, 228, 140)], hot=(-0.35, -0.6), n=12, fmin=0.8)
+    plate = ellipse_pts(PX, PY + 2, 284, 106)
+    shaded(plate, [(196, 186, 170), (240, 234, 222), (255, 253, 248)], hot=(-0.35, -0.4), n=12, fmin=0.4)
+    # grease and gravy smears where the bird was
+    for cx, cy, rx, ry, a in ((PX - 60, PY + 20, 150, 50, 0.45), (PX + 90, PY + 10, 110, 40, 0.35),
+                              (PX - 170, PY - 10, 60, 22, 0.4)):
+        soft(ellipse_pts(cx, cy, rx, ry), mix_lut, (150, 92, 40), a, grow=10, n=5)
+    # what is left of the turkey: two bare drumstick bones, a browned base, a dark empty hollow
+    cx, cy = PX, PY - 34
+    for side in (-1, 1):
+        a = math.radians(52)
+        ux, uy = side * math.sin(a), -math.cos(a)
+        b0 = (cx + side * 150, cy + 20)
+        b1 = (b0[0] + ux * 120, b0[1] + uy * 120)
+        bone_stroke([b0, b1], 22)
+        px_, py_ = -uy, ux
+        for k in (-1, 1):
+            kx, ky = b1[0] + ux * 6 + px_ * k * 13, b1[1] + uy * 6 + py_ * k * 13
+            stroke(ellipse_pts(kx, ky, 17, 17), 8, INK, closed=True)
+        for k in (-1, 1):
+            kx, ky = b1[0] + ux * 6 + px_ * k * 13, b1[1] + uy * 6 + py_ * k * 13
+            shaded(ellipse_pts(kx, ky, 17, 17), BONE, hot=(-0.4, -0.4), n=6)
+    base = ellipse_pts(cx, cy + 34, 196, 70)
+    stroke(base, 8, INK, closed=True)
+    shaded(base, [(70, 32, 16), (138, 74, 34), (182, 112, 56)], hot=(-0.3, -0.5))
+    hollow = spline([(cx - 160, cy + 36), (cx - 130, cy - 60), (cx, cy - 104), (cx + 130, cy - 60),
+                     (cx + 160, cy + 36), (cx, cy + 64)])
+    shaded(hollow, [(30, 12, 8), (58, 24, 14), (84, 40, 22)], hot=(0, 0.5), n=10)
+    # ribs: a cage of arches from the keel down to the base, splaying outwards
+    for i in range(-4, 5):
+        u = i / 4.5
+        top = (cx + u * 70, cy - 100 + u * u * 40)
+        mid = (cx + u * 150, cy - 40 + u * u * 26)
+        bot = (cx + u * 172, cy + 44)
+        bone_stroke(spline([top, mid, bot], closed=False, steps=8), 15)
+    # breastbone keel arching over the top, and the wishbone in front
+    bone_stroke(spline([(cx - 90, cy - 86), (cx, cy - 110), (cx + 90, cy - 86)], closed=False, steps=8), 20)
+    bone_stroke([(cx - 30, cy - 46), (cx, cy + 6), (cx + 30, cy - 46)], 10)
+    # a couple of scraps of meat still clinging on
+    for sx, sy, rr in ((cx - 120, cy + 40, 16), (cx + 128, cy + 30, 13), (cx + 40, cy - 92, 10)):
+        oval(sx, sy, rr, rr * 0.7, (150, 82, 40), ow=3)
 
 
 def pudding():
@@ -420,84 +640,242 @@ def turkey_belly(cx, cy, s, chest, haunches):
         stroke(arc, 7, INK)
 
 
-def dog():
-    cx = 690
-    # tail curled on the floor to the right
-    stroke(spline([(840, 960), (900, 965), (950, 945), (975, 910), (965, 880)], closed=False), 30, INK)
-    stroke(spline([(840, 960), (900, 965), (950, 945), (975, 910), (965, 880)], closed=False), 18, FUR)
-    # chest, haunches and the turkey belly, all one body
-    haunches = [ellipse_pts(cx - 150, 905, 80, 62), ellipse_pts(cx + 150, 905, 80, 62)]
-    chest = spline([(cx - 72, 565), (cx - 50, 500), (cx + 50, 500), (cx + 72, 565), (cx + 86, 650),
-                    (cx, 705), (cx - 86, 650)])
-    turkey_belly(cx, 790, 0.9, chest, haunches)
-    # hind feet, long, in front (the one away from the door a shade darker)
-    for side in (-1, 1):
-        fx = cx + side * 110
-        oval(fx, 970, 62, 24, FUR if side > 0 else FUR_S, ow=6)
-        for t in (-1, 0, 1):
-            stroke([(fx + side * 30 + t * 14, 958), (fx + side * 34 + t * 14, 978)], 4, INK)
-    # front legs: thin, paws resting together on top of the belly
-    for side in (-1, 1):
-        sh = (cx + side * 46, LEG_TOP)
-        el = (cx + side * 72, (LEG_TOP + 700) / 2)
-        pw = (cx + side * 26, 700)
-        stroke([sh, el, pw], 34, INK)
-        stroke([sh, el, pw], 22, FUR)
-        oval(cx + side * 26, 706, 28, 19, FUR, ow=5)
-        for t in (-1, 1):
-            stroke([(cx + side * 26 + t * 9, 712), (cx + side * 26 + t * 9, 722)], 4, INK)
-    # head, tilted: chin up and away from the evidence
-    global XFORM
-    hx, hy = 700, 290
-    piv = (700, 400)
-    tilt = 0.16
-    ca, sa = math.cos(tilt) * HEAD_S, math.sin(tilt) * HEAD_S
-    XFORM = lambda p: (NECK[0] + (p[0] - piv[0]) * ca - (p[1] - piv[1]) * sa,
-                       NECK[1] + (p[0] - piv[0]) * sa + (p[1] - piv[1]) * ca)
-    for side in (-1, 1):  # floppy ears
-        ear = spline([(hx + side * 40, hy - 50), (hx + side * 100, hy - 40), (hx + side * 118, hy + 10),
-                      (hx + side * 96, hy + 50), (hx + side * 70, hy - 5)])
-        shape(ear, FUR_D, 6)
-    skull = spline([(hx, hy - 78), (hx + 60, hy - 60), (hx + 70, hy), (hx + 50, hy + 55), (hx + 30, hy + 105),
-                    (hx, hy + 118), (hx - 30, hy + 105), (hx - 50, hy + 55), (hx - 70, hy), (hx - 60, hy - 60)])
-    shape(skull, FUR, 6)
-    oval(hx, hy + 70, 40, 46, CREAM, ow=0)
-    # nose, chin up
-    fill(spline([(hx - 24, hy + 42), (hx + 24, hy + 42), (hx + 14, hy + 62), (hx, hy + 68), (hx - 14, hy + 62)]), NOSE)
-    disc(hx + 7, hy + 48, 5, (120, 110, 110))
-    # tiny closed smug mouth
-    stroke([(hx, hy + 68), (hx, hy + 88)], 5, INK)
-    stroke(spline([(hx - 16, hy + 90), (hx - 6, hy + 94), (hx, hy + 88), (hx + 10, hy + 92), (hx + 20, hy + 84)],
-                  closed=False), 5, INK)
-    # one drop of gravy on the chin
-    fill(spline([(hx + 6, hy + 100), (hx + 13, hy + 112), (hx + 6, hy + 120), (hx - 1, hy + 112)]), GRAVY)
-    # eyes rolled up and away
-    for ex in (hx - 34, hx + 34):
-        oval(ex, hy - 14, 26, 30, (255, 255, 255), ow=5)
-        disc(ex + 9, hy - 31, 12, NOSE)
-        disc(ex + 13, hy - 35, 4, (255, 255, 255))
-        inner = 1 if ex < hx else -1   # inner end of each brow lifted: wide-eyed innocence
-        stroke(spline([(ex - 20 * inner, hy - 48), (ex, hy - 55), (ex + 18 * inner, hy - 62)], closed=False), 6, INK)
-    # paper crown, perfectly straight
-    crown = [(hx - 42, hy - 70), (hx - 46, hy - 112), (hx - 26, hy - 90), (hx - 12, hy - 120), (hx, hy - 92),
-             (hx + 14, hy - 120), (hx + 26, hy - 90), (hx + 46, hy - 112), (hx + 42, hy - 70)]
-    # counter-rotate so the crown sits level while the head tilts
-    cc, cs, ox, oy = math.cos(-tilt), math.sin(-tilt), hx, hy - 74
-    crown = [(ox + (x - ox) * cc - (y - oy) * cs, oy + (x - ox) * cs + (y - oy) * cc) for x, y in crown]
-    shape(crown, GOLD, 5)
-    XFORM = None
+WINE = [(70, 0, 14), (130, 8, 30), (196, 40, 66)]
+CERAMIC = [(176, 170, 162), (236, 232, 224), (255, 254, 250)]
+GRAVY3 = [(60, 28, 10), (112, 60, 24), (168, 108, 56)]
+
+
+def lumpy(x, y, rx, ry, seed, k=0.22, n=36):
+    r = Rng(seed)
+    ph = [r.u(0, 6.28) for _ in range(3)]
+    return [(x + rx * (1 + k * (0.5 * math.sin(3 * t + ph[0]) + 0.3 * math.sin(5 * t + ph[1])
+                                 + 0.2 * math.sin(7 * t + ph[2]))) * math.cos(t),
+             y + ry * (1 + k * (0.5 * math.sin(3 * t + ph[0]) + 0.3 * math.sin(5 * t + ph[1])
+                                 + 0.2 * math.sin(7 * t + ph[2]))) * math.sin(t))
+            for t in (2 * math.pi * i / n for i in range(n))]
+
+
+def pool(pts, cols):
+    soft(pts, mix_lut, cols[0], 0.3, grow=6)
+    shaded(pts, cols, hot=(-0.35, -0.5), fmin=0.3)
+    cx, cy = centroid(pts)
+    rx = max(abs(x - cx) for x, _ in pts)
+    fill(ellipse_pts(cx - rx * 0.3, cy - 6, rx * 0.25, 4, -0.05), lerp(cols[2], (255, 255, 255), 0.5))
+
+
+def paw_print(x, y, ang, a=0.8, s=1.0):
+    ux, uy = math.cos(ang), math.sin(ang)
+    lut = mix_lut(CRAN[1], a)
+    # heel pad: wider across the direction of travel, three-lobed at the back
+    px, py = -uy, ux
+    pad = spline([(x + ux * 9 * s + px * 15 * s, y + uy * 9 * s + py * 15 * s),
+                  (x + ux * 11 * s, y + uy * 11 * s),
+                  (x + ux * 9 * s - px * 15 * s, y + uy * 9 * s - py * 15 * s),
+                  (x - ux * 8 * s - px * 14 * s, y - uy * 8 * s - py * 14 * s),
+                  (x - ux * 12 * s, y - uy * 12 * s),
+                  (x - ux * 8 * s + px * 14 * s, y - uy * 8 * s + py * 14 * s)], steps=6)
+    fill(pad, None, lut)
+    for off, fwd in ((-1.55, 0.95), (-0.55, 1.35), (0.55, 1.35), (1.55, 0.95)):
+        tx = x + ux * 20 * s * fwd + px * 11 * s * off
+        ty = y + uy * 20 * s * fwd + py * 11 * s * off
+        fill(ellipse_pts(tx, ty, 6.5 * s, 5 * s, ang), None, lut)
+
+
+def mess():
+    """The wreckage around the platter: spills, the knocked-over things and red paw prints."""
+    r = Rng(31)
+    # wine glass knocked over on the right, its wine across the cloth
+    pool(lumpy(860, 770, 150, 62, 3), WINE)
+    gx, gy = 850, 690
+    glass_bowl = spline([(gx - 70, gy - 36), (gx - 10, gy - 48), (gx + 30, gy - 30), (gx + 30, gy + 30),
+                         (gx - 10, gy + 48), (gx - 70, gy + 36)])
+    stroke(glass_bowl, 6, (90, 70, 70), closed=True)
+    fill(glass_bowl, None, mix_lut((255, 250, 245), 0.35))
+    fill(ellipse_pts(gx + 30, gy, 14, 30), None, mix_lut(WINE[1], 0.6))
+    stroke([(gx - 70, gy), (gx - 150, gy - 6)], 10, (210, 205, 200))
+    stroke([(gx - 154, gy - 40), (gx - 148, gy + 34)], 10, (210, 205, 200))
+    stroke([(gx - 50, gy - 26), (gx - 6, gy - 34)], 5, (255, 255, 255))
+    # gravy boat on its side on the left, gravy everywhere
+    pool(lumpy(170, 740, 140, 52, 5), GRAVY3)
+    boat = spline([(70, 680), (130, 650), (210, 656), (262, 672), (290, 660), (280, 692), (240, 714), (150, 722),
+                   (90, 712)])
+    painted(boat, CERAMIC, ow=5, hot=(-0.3, -0.5))
+    fill(ellipse_pts(210, 690, 36, 22, -0.2), (60, 28, 10))
+    stroke(spline([(100, 700), (160, 708), (220, 704)], closed=False), 4, (214, 170, 60))
+    # cranberry sauce bowl tipped at the front left, sauce slopped out
+    pool(lumpy(220, 950, 120, 44, 9), CRAN)
+    for sx, sy, rx, ry in ((170, 930, 26, 16), (250, 960, 30, 14), (300, 935, 18, 10)):
+        sauce_blob(sx, sy, rx, ry)
+    bowl = spline([(40, 900), (120, 880), (150, 940), (130, 1000), (50, 1012), (20, 960)])
+    painted(bowl, CERAMIC, ow=5, hot=(-0.3, -0.5))
+    fill(ellipse_pts(132, 942, 20, 54, 0.1), CRAN[0])
+    # red paw prints: out of the cranberry, round the platter and back to the dog
+    trail = [(930, 990, -2.0), (880, 920, -2.4), (960, 870, -2.0), (930, 830, -2.6),
+             (60, 830, -1.2), (120, 780, -0.9), (60, 700, -1.3),
+             (470, 668, -0.2), (560, 646, 0.1), (640, 670, -0.2), (740, 644, 0.2)]
+    for i, (x, y, a) in enumerate(trail):
+        paw_print(x, y, a, a=0.82 - 0.04 * (i % 4), s=1.45)
+    # peas, sprouts and crumbs flung about
+    for _ in range(26):
+        x, y = r.u(40, 990), r.u(640, 1010)
+        if (x - PX) ** 2 / 330 ** 2 + (y - PY) ** 2 / 136 ** 2 < 1:
+            continue
+        rr = r.u(5, 7.5)
+        soft(ellipse_pts(x + 2, y + 4, rr, rr * 0.6), mix_lut, SHADOW, 0.35, grow=4)
+        stroke(ellipse_pts(x, y, rr, rr), 3, (30, 60, 20), closed=True)
+        shaded(ellipse_pts(x, y, rr, rr), [(40, 96, 30), (92, 170, 60), (180, 230, 130)], hot=(-0.4, -0.4), n=5)
+    for _ in range(40):
+        x, y = r.u(30, 1000), r.u(630, 1015)
+        disc(x, y, r.u(2, 4.5), (150, 96, 50))
+
+
+def paws():
+    """One paw flat on the cloth, sticky with sauce."""
+    x, y = 320, 650
+    soft(ellipse_pts(x + 6, y + 30, 80, 18), mix_lut, SHADOW, 0.45, grow=14)
+    leg = spline([(x - 60, TABLE_Y - 70), (x + 30, TABLE_Y - 74), (x + 48, y - 20), (x - 44, y - 20)])
+    painted(leg, FUR3, ow=6, hot=(-0.45, -0.3), fmin=0.3)
+    p = spline([(x - 70, y + 4), (x - 56, y - 30), (x, y - 40), (x + 56, y - 30), (x + 70, y + 4),
+                (x + 58, y + 30), (x + 34, y + 38), (x + 12, y + 32), (x - 12, y + 38), (x - 34, y + 32),
+                (x - 58, y + 34)], steps=8)
+    painted(p, FUR3, ow=6, hot=(-0.3, -0.5))
+    # toes, and the sauce on them
+    soft(spline([(x - 60, y + 12), (x + 60, y + 12), (x + 58, y + 30), (x, y + 32), (x - 58, y + 30)]),
+         mix_lut, CRAN[1], 0.85, grow=5)
+    for tx in (x - 22, x + 22):
+        stroke([(tx, y + 4), (tx, y + 32)], 5, INK)
+
+
+def raised_paw():
+    """'Not me': the other paw up, palm out, its pads red with sauce."""
+    sx, sy = 700, 600
+    wx, wy = 800, 520
+    stroke([(sx, sy), (wx, wy)], 76, INK)
+    stroke([(sx, sy), (wx, wy)], 62, FUR3[1])
+    stroke([(sx - 8, sy - 18), (wx - 10, wy - 22)], 16, FUR3[2])
+    palm = spline([(wx - 56, wy - 30), (wx - 48, wy - 92), (wx, wy - 118), (wx + 50, wy - 94), (wx + 60, wy - 30),
+                   (wx + 30, wy + 12), (wx - 30, wy + 12)])
+    painted(palm, FUR3, ow=6, hot=(-0.3, -0.5))
+    pad = spline([(wx - 30, wy - 30), (wx, wy - 50), (wx + 30, wy - 30), (wx + 22, wy - 6), (wx, wy), (wx - 22, wy - 6)])
+    shaded(pad, CRAN, hot=(-0.3, -0.4), n=8)
+    for tx, ty in ((wx - 38, wy - 70), (wx - 14, wy - 92), (wx + 14, wy - 92), (wx + 38, wy - 70)):
+        shaded(ellipse_pts(tx, ty, 12, 15), CRAN, hot=(-0.3, -0.4), n=6)
+    fill(ellipse_pts(wx - 10, wy - 38, 8, 4, -0.3), (255, 214, 220))
+
+
+FUR3 = [(112, 60, 26), (196, 128, 62), (240, 186, 116)]
+FURD3 = [(70, 36, 16), (142, 84, 38), (190, 124, 64)]
+WHITE3 = [(168, 148, 128), (232, 222, 206), (255, 251, 242)]
+HX, HY = 512, 320      # head centre
+
+
+def painted(pts, cols, ow=6, **kw):
+    stroke(pts, ow * 2, INK, closed=True)
+    shaded(pts, cols, **kw)
+
+
+def dog_body():
+    """Shoulders and chest rising from behind the table."""
+    chest = spline([(330, 470), (694, 470), (770, 540), (810, 640), (214, 640), (254, 540)])
+    painted(chest, FUR3, hot=(-0.35, -0.6))
+    blaze = spline([(450, 480), (574, 480), (612, 580), (600, 650), (424, 650), (412, 580)])
+    shaded(blaze, WHITE3, hot=(-0.3, -0.5), n=10)
+
+
+def dog_head():
+    for side in (-1, 1):  # big floppy ears
+        ear = spline([(HX + side * 140, HY - 140), (HX + side * 212, HY - 120), (HX + side * 266, HY - 20),
+                      (HX + side * 280, HY + 100), (HX + side * 256, HY + 180), (HX + side * 206, HY + 190),
+                      (HX + side * 172, HY + 120), (HX + side * 152, HY)])
+        painted(ear, FURD3, hot=(-0.2 * side - 0.1, -0.5))
+    skull = spline([(HX, HY - 200), (HX + 108, HY - 185), (HX + 188, HY - 110), (HX + 208, HY), (HX + 178, HY + 100),
+                    (HX + 128, HY + 170), (HX, HY + 200), (HX - 128, HY + 170), (HX - 178, HY + 100),
+                    (HX - 208, HY), (HX - 188, HY - 110), (HX - 108, HY - 185)])
+    painted(skull, FUR3, hot=(-0.3, -0.45))
+    # white blaze down the forehead into a broad white muzzle
+    blaze = spline([(HX, HY - 120), (HX + 16, HY - 96), (HX + 40, HY - 10), (HX - 40, HY - 10), (HX - 16, HY - 96)])
+    soft(blaze, mix_lut, WHITE3[1], 0.85, grow=10)
+    muzzle = spline([(HX, HY + 20), (HX + 80, HY + 34), (HX + 132, HY + 92), (HX + 122, HY + 152),
+                     (HX + 70, HY + 188), (HX, HY + 196), (HX - 70, HY + 188), (HX - 122, HY + 152),
+                     (HX - 132, HY + 92), (HX - 80, HY + 34)])
+    shaded(muzzle, WHITE3, hot=(-0.3, -0.45))
+    # nose
+    nose = spline([(HX - 52, HY + 48), (HX + 52, HY + 48), (HX + 62, HY + 74), (HX + 30, HY + 102),
+                   (HX, HY + 108), (HX - 30, HY + 102), (HX - 62, HY + 74)])
+    shaded(nose, [(8, 6, 6), (36, 28, 28), (96, 86, 90)], hot=(-0.25, -0.6), n=10)
+    fill(ellipse_pts(HX - 22, HY + 60, 14, 7, -0.2), (200, 196, 200))
+    # eyes: huge, wide open, cut hard sideways (nothing to see here)
+    for ex in (HX - 80, HX + 80):
+        ey = HY - 34
+        painted(ellipse_pts(ex, ey, 60, 58), [(196, 190, 192), (246, 244, 242), (255, 255, 255)], ow=6,
+                hot=(-0.2, -0.4))
+        ix = ex + 30
+        shaded(ellipse_pts(ix, ey + 2, 30, 36), [(30, 14, 6), (110, 60, 22), (168, 108, 48)], hot=(0.0, 0.5))
+        fill(ellipse_pts(ix + 2, ey + 2, 18, 22), (6, 3, 2))
+        disc(ix - 10, ey - 14, 10, (255, 255, 255))
+        disc(ix + 10, ey + 16, 4, (255, 255, 255))
+        # brows: dark fur tufts, inner ends lifted high
+        inner = 1 if ex < HX else -1
+        stroke(spline([(ex - inner * 58, ey - 54), (ex - inner * 10, ey - 78), (ex + inner * 34, ey - 104)],
+                      closed=False), 16, FURD3[0])
+    # sweat drop at the temple
+    drop = spline([(HX + 204, HY - 76), (HX + 222, HY - 36), (HX + 216, HY - 18), (HX + 198, HY - 16),
+                   (HX + 190, HY - 34)])
+    painted(drop, [(120, 170, 210), (190, 225, 245), (250, 252, 255)], ow=3, hot=(-0.3, 0.2), n=8)
+    # mouth: a clenched, far too wide grin, teeth and all
+    stroke([(HX, HY + 106), (HX, HY + 126)], 6, INK)
+    upper = [(HX - 118, HY + 112), (HX - 60, HY + 130), (HX, HY + 126), (HX + 60, HY + 130), (HX + 118, HY + 112)]
+    lower = [(HX + 118, HY + 112), (HX + 80, HY + 166), (HX, HY + 182), (HX - 80, HY + 166), (HX - 118, HY + 112)]
+    grin = spline(upper[:-1] + lower[:-1], closed=True, steps=8)
+    stroke(grin, 14, INK, closed=True)
+    shaded(grin, [(170, 160, 150), (236, 230, 218), (255, 252, 244)], hot=(-0.2, -0.5))
+    stroke(spline([(HX - 112, HY + 120), (HX - 60, HY + 148), (HX, HY + 152), (HX + 60, HY + 148),
+                   (HX + 112, HY + 120)], closed=False), 5, INK)
+    for k in range(-4, 5):
+        tx = HX + k * 24
+        stroke([(tx, HY + 130 - abs(k) * 2), (tx, HY + 146)], 4, (130, 112, 100))
+        stroke([(tx, HY + 156), (tx, HY + 174 - k * k * 2)], 4, (130, 112, 100))
+    # cranberry sauce: glossy blobs on the nose, the muzzle and the chin
+    for sx, sy, rx, ry in ((HX + 92, HY + 168, 30, 20), (HX - 30, HY + 196, 40, 15), (HX + 34, HY + 64, 16, 10),
+                           (HX + 120, HY + 110, 16, 12)):
+        sauce_blob(sx, sy, rx, ry)
+    # the evidence: a turkey drumstick clamped in the corner of the grin
+    b0, b1 = (HX - 96, HY + 142), (HX - 250, HY + 204)
+    meat = spline([(HX - 84, HY + 124), (HX - 150, HY + 136), (HX - 176, HY + 170), (HX - 150, HY + 196),
+                   (HX - 96, HY + 172)])
+    bone_stroke([b0, b1], 26)
+    painted(meat, [(88, 40, 16), (160, 88, 40), (214, 146, 80)], ow=5, hot=(-0.3, -0.5))
+    for k in (-1, 1):
+        kx, ky = b1[0] - 10 + k * 6, b1[1] + k * 16
+        stroke(ellipse_pts(kx, ky, 19, 19), 8, INK, closed=True)
+    for k in (-1, 1):
+        kx, ky = b1[0] - 10 + k * 6, b1[1] + k * 16
+        shaded(ellipse_pts(kx, ky, 19, 19), BONE, hot=(-0.4, -0.4), n=6)
+    # a few bite marks in the meat
+    for sx, sy in ((HX - 150, HY + 150), (HX - 126, HY + 182)):
+        oval(sx, sy, 10, 6, (70, 30, 14), rot=0.4, ow=0)
+    # Santa hat, slipped sideways
+    b1, b2 = (HX - 130, HY - 186), (HX + 190, HY - 112)
+    cone = spline([b1, (HX - 40, HY - 268), (HX + 80, HY - 296), (HX + 196, HY - 282), (HX + 262, HY - 236),
+                   (HX + 236, HY - 214), (HX + 176, HY - 222), b2], closed=True, steps=8)
+    painted(cone, [(100, 6, 18), (192, 22, 38), (238, 86, 92)], hot=(-0.35, -0.5))
+    band = spline([b1, ((b1[0] + b2[0]) / 2, (b1[1] + b2[1]) / 2 - 34), b2], closed=False, steps=10)
+    stroke(band, 62, INK)
+    stroke(band, 50, WHITE3[1])
+    stroke([(x - 4, y - 10) for x, y in band], 22, WHITE3[2])
+    pom = lumpy(HX + 262, HY - 230, 36, 34, 12, k=0.15)
+    painted(pom, WHITE3, ow=5, hot=(-0.3, -0.4))
 
 
 def main():
     room()
-    lights()
-    wreath()
+    dog_body()
     table()
-    gravy_spill()
-    pudding()
+    mess()
     platter()
-    cracker()
-    dog()
+    paws()
+    dog_head()
+    raised_paw()
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
     os.makedirs(out_dir, exist_ok=True)
     write_png(os.path.join(out_dir, "entry.png"), downsample())
