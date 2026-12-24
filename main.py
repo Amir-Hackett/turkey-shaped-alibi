@@ -16,12 +16,17 @@ buf = bytearray(SW * SH * 3)
 
 
 # ---------------------------------------------------------------- rasteriser
+XFORM = None           # optional point transform applied to everything filled (used to shape the bird)
+
+
 def fill(pts, col, lut=None):
     """Fill a polygon (even-odd) given in 1024-space coordinates.
     With lut, the covered pixels are remapped through it instead (shade or glow)."""
     grad = callable(col)
     rgb = bytes(col) if (col is not None and not grad) else b""
     per_ch = isinstance(lut, tuple)
+    if XFORM is not None:
+        pts = [XFORM(p) for p in pts]
     edges = []
     n = len(pts)
     for i in range(n):
@@ -253,6 +258,8 @@ def glow(cx, cy, r, col, strength, n=12, ry=None):
 
 
 def sample(x, y):
+    if XFORM is not None:
+        x, y = XFORM((x, y))
     xi = min(max(int(x * SS), 0), SW - 1)
     yi = min(max(int(y * SS), 0), SH - 1)
     i = (yi * SW + xi) * 3
@@ -435,9 +442,18 @@ def table():
     fill([(1024, TABLE_Y), (1024, H), (820, H), (980, TABLE_Y)], None, mix_lut((120, 96, 92), 0.10))
 
 
+EDGE_Y = 982           # front edge of the table; below it, the dark drop of the cloth
+
+
+def table_edge():
+    """The cloth's front edge and the shadowed drop below it (drawn after the mess, so spills run over it)."""
+    rect(0, EDGE_Y, W, H, lambda y: ramp([(120, 100, 88), (60, 40, 36)], (y - EDGE_Y) / (H - EDGE_Y)))
+    rect(0, EDGE_Y - 3, W, EDGE_Y + 3, (250, 244, 232))
+
+
 BONE = [(150, 124, 92), (226, 208, 176), (255, 246, 226)]
 SHADOW = (60, 30, 24)
-PX, PY = 512, 850      # platter centre
+PX, PY = 540, 892      # platter centre: shoved off to the right
 
 
 CRAN = [(96, 4, 20), (176, 14, 40), (226, 60, 80)]
@@ -470,62 +486,82 @@ def bone_stroke(pts, w):
     stroke([(x - w * 0.18, y - w * 0.18) for x, y in pts], w * 0.4, BONE[2])
 
 
+MEAT = [(150, 84, 54), (212, 150, 110), (240, 196, 160)]
+
+
 def platter():
-    """The stripped bird: a bare rib cage on a gold-rimmed platter, centre front."""
-    rim = ellipse_pts(PX, PY, 318, 124)
-    soft(ellipse_pts(PX + 14, PY + 18, 318, 124), mix_lut, SHADOW, 0.45, grow=26, n=8)
+    """The platter shoved off centre, and the carcass, seen from the side, sliding half off it."""
+    rim = ellipse_pts(PX, PY, 214, 80)
+    soft(ellipse_pts(PX + 10, PY + 14, 214, 80), mix_lut, SHADOW, 0.45, grow=22)
     stroke(rim, 8, INK, closed=True)
-    shaded(rim, [(140, 92, 26), (214, 164, 58), (255, 228, 140)], hot=(-0.35, -0.6), n=12, fmin=0.8)
-    plate = ellipse_pts(PX, PY + 2, 284, 106)
+    shaded(rim, [(140, 92, 26), (214, 164, 58), (255, 228, 140)], hot=(-0.1, -0.15), n=12, fmin=0.8)
+    plate = ellipse_pts(PX, PY + 2, 190, 66)
     shaded(plate, [(196, 186, 170), (240, 234, 222), (255, 253, 248)], hot=(-0.35, -0.4), n=12, fmin=0.4)
-    # grease and gravy smears where the bird was
-    for cx, cy, rx, ry, a in ((PX - 60, PY + 20, 150, 50, 0.45), (PX + 90, PY + 10, 110, 40, 0.35),
-                              (PX - 170, PY - 10, 60, 22, 0.4)):
-        soft(ellipse_pts(cx, cy, rx, ry), mix_lut, (150, 92, 40), a, grow=10, n=5)
-    # what is left of the turkey: a golden roast body with the breast eaten out of it
-    cx, cy = PX, PY - 28
-    body = spline([(cx - 214, cy + 10), (cx - 192, cy - 62), (cx - 110, cy - 104), (cx, cy - 114),
-                   (cx + 110, cy - 104), (cx + 192, cy - 62), (cx + 214, cy + 10), (cx + 172, cy + 72),
-                   (cx, cy + 94), (cx - 172, cy + 72)])
+    soft(ellipse_pts(PX + 40, PY + 10, 120, 36), mix_lut, (150, 92, 40), 0.4, grow=10)
+    # the bird's shadow on the plate, the runner and the cloth
+    soft(ellipse_pts(390, 884, 250, 26), mix_lut, SHADOW, 0.5, grow=20)
+    # the bird is drawn in a flat profile frame and lifted into a plump, high-breasted body
+    global XFORM
+    bird = lambda p: (400 + (p[0] - 400) * 0.9, 888 - (888 - p[1]) * 1.35)
+    # far side first: the remaining drumstick, attached at the hip and pointing up (not stretched,
+    # so it matches the one under the hat)
+    hip = bird((590, 772))
+    ux, uy = -0.47, -0.88
+    meat = ellipse_pts(hip[0] + ux * 58, hip[1] + uy * 58, 66, 46, math.atan2(uy, ux))
+    stroke(meat, 10, INK, closed=True)
+    shaded(meat, ROAST, hot=(-0.3, -0.5))
+    fur(meat, Rng(79), n_in=50, ln=9, w=2.4, edge=False)
+    b0, b1 = (hip[0] + ux * 104, hip[1] + uy * 104), (hip[0] + ux * 168, hip[1] + uy * 168)
+    bone_stroke([b0, b1], 26)
+    knobs = [ellipse_pts(b1[0] + ux * 6 + uy * k * 13, b1[1] + uy * 6 - ux * k * 13, 19, 19) for k in (-1, 1)]
+    for kn in knobs:
+        stroke(kn, 8, INK, closed=True)
+    for kn in knobs:
+        shaded(kn, BONE, hot=(-0.4, -0.4), n=6)
+    XFORM = bird
+    # far wing, a little nub over the breast
+    wing = ellipse_pts(262, 728, 48, 26, -0.45)
+    stroke(wing, 10, INK, closed=True)
+    shaded(wing, ROAST, hot=(-0.3, -0.5))
+    # the body in profile: breast high at the front (left), neck stump, tail end low at the right
+    body = spline([(160, 866), (146, 812), (176, 768), (240, 722), (330, 694), (430, 698), (520, 722),
+                   (596, 768), (632, 826), (620, 872), (400, 892), (220, 890)])
     stroke(body, 12, INK, closed=True)
-    shaded(body, ROAST, hot=(-0.3, -0.5))
+    shaded(body, ROAST, hot=(-0.2, -0.6))
     fur(body, Rng(77), n_in=120, ln=10, w=2.4, edge=False)          # crisp, mottled skin
-    # the ragged hole where the breast was: torn skin, pale fat edge, dark empty cavity
+    # neck stump: a cut end, fat ring and bone
+    fill(ellipse_pts(162, 818, 22, 38), (236, 212, 166))
+    shaded(ellipse_pts(162, 818, 14, 28), [(110, 40, 24), (160, 70, 46), (200, 120, 90)], n=6)
+    disc(162, 818, 7, BONE[1])
+    # the near side torn off: ragged skin edge, dark cavity, rib arches standing up from the backbone
     r = Rng(88)
-    hole = []
-    for i in range(44):
-        t = 2 * math.pi * i / 44
-        k = 1 + 0.07 * math.sin(3 * t + 1) + 0.05 * math.sin(7 * t) + r.u(-0.05, 0.09) * (i % 3 == 0)
-        hole.append((cx + 150 * k * math.cos(t), cy - 30 + 64 * k * math.sin(t)))
-    fill(scaled(hole, 1.07, cx, cy - 30), (236, 212, 166))
-    shaded(hole, [(34, 14, 8), (88, 40, 20), (150, 86, 48)], hot=(0, 0.6), fmin=0.3)
-    # breastbone ridge down the middle, and a few uneven ribs (one snapped short)
-    bone_stroke(spline([(cx, cy - 92), (cx + 4, cy - 40), (cx, cy + 26)], closed=False, steps=8), 22)
-    for side, k, ln, bend in ((-1, 0, 120, 30), (-1, 1, 92, 26), (-1, 2, 56, 14),
-                              (1, 0, 112, 30), (1, 1, 60, 18), (1, 2, 104, 30)):
-        y0 = cy - 72 + k * 34
-        bone_stroke(spline([(cx + side * 10, y0), (cx + side * ln * 0.6, y0 + bend * 0.4),
-                            (cx + side * ln, y0 + bend)], closed=False, steps=6), 13)
-    # scraps of meat still clinging on
-    for sx, sy, rx, ry in ((cx - 70, cy - 8, 18, 9), (cx + 52, cy + 22, 14, 8), (cx + 96, cy - 66, 16, 8),
-                           (cx - 150, cy + 60, 14, 9)):
-        painted(lumpy(sx, sy, rx, ry, int(sx)), [(150, 84, 54), (212, 150, 110), (240, 196, 160)], ow=3, n=5)
-    # the right leg torn clean off: a ragged socket with the joint showing
-    sock = lumpy(cx + 170, cy + 26, 48, 34, 5, k=0.3)
-    fill(scaled(sock, 1.12, cx + 170, cy + 26), (236, 212, 166))
-    shaded(sock, [(70, 20, 14), (140, 60, 40), (190, 110, 80)], hot=(-0.2, 0.3))
-    shaded(ellipse_pts(cx + 166, cy + 28, 16, 14), BONE, hot=(-0.4, -0.4), n=6)
-    # the left leg still on: a fat golden drumstick
-    dmeat = ellipse_pts(cx - 222, cy - 8, 86, 50, 0.6)
-    stroke(dmeat, 12, INK, closed=True)
-    shaded(dmeat, ROAST, hot=(-0.3, -0.5))
-    fur(dmeat, Rng(79), n_in=50, ln=9, w=2.4, edge=False)
-    b0, b1 = (cx - 270, cy - 44), (cx - 312, cy - 84)
-    bone_stroke([b0, b1], 24)
-    for k in (-1, 1):
-        stroke(ellipse_pts(b1[0] + k * 12, b1[1] + k * 12 - 4, 17, 17), 8, INK, closed=True)
-    for k in (-1, 1):
-        shaded(ellipse_pts(b1[0] + k * 12, b1[1] + k * 12 - 4, 17, 17), BONE, hot=(-0.4, -0.4), n=6)
+    opening = spline([(214, 864), (210, 800), (250, 752), (330, 724), (430, 726), (510, 748), (560, 790),
+                      (566, 846), (540, 874), (380, 882)], steps=6)
+    cxo, cyo = centroid(opening)
+    opening = [(cxo + (x - cxo) * (1 - r.u(0, 0.06) * (i % 2)), cyo + (y - cyo) * (1 - r.u(0, 0.08) * (i % 2)))
+               for i, (x, y) in enumerate(opening)]
+    fill(scaled(opening, 1.05, cxo, cyo), (236, 212, 166))
+    shaded(opening, [(30, 12, 8), (70, 30, 16), (120, 66, 38)], hot=(0.1, -0.5), fmin=0.3)
+    bone_stroke([(230, 858), (548, 858)], 16)                      # backbone along the plate
+    for xb in (262, 304, 348, 392, 436, 480, 522):
+        ky = 734 + ((xb - 380) / 150) ** 2 * 52
+        top, mid, bot = (xb + 10, ky + 8), (xb - 20, (ky + 858) / 2), (xb - 4, 856)
+        if xb == 436:                                                # one snapped short
+            bone_stroke(spline([bot, mid, ((mid[0] + top[0]) / 2 - 6, (mid[1] + top[1]) / 2)], closed=False,
+                               steps=6), 13)
+        else:
+            bone_stroke(spline([bot, mid, top], closed=False, steps=8), 13)
+    bone_stroke(spline([(236, 788), (290, 748), (380, 732), (470, 742), (540, 786)], closed=False, steps=8), 20)
+    # the empty hip socket on the near side, facing us
+    sock = lumpy(598, 822, 30, 26, 5, k=0.3)
+    fill(scaled(sock, 1.15, 598, 822), (236, 212, 166))
+    shaded(sock, [(70, 20, 14), (140, 60, 40), (190, 110, 80)], hot=(-0.2, 0.3), n=8)
+    shaded(ellipse_pts(600, 824, 11, 10), BONE, hot=(-0.4, -0.4), n=5)
+    XFORM = None
+    # scraps of meat and skin left around it
+    for sx, sy, rx, ry in ((360, 916, 20, 9), (470, 930, 16, 8), (650, 912, 18, 9), (196, 914, 16, 8),
+                           (300, 846, 14, 8), (690, 880, 14, 7)):
+        painted(lumpy(sx, sy, rx, ry, int(sx)), MEAT if sx % 3 else ROAST, ow=3, n=5)
 
 
 BRASS = [(96, 60, 16), (196, 146, 56), (255, 228, 150)]
@@ -571,9 +607,9 @@ def paw_print(x, y, ang, a=0.8, s=1.0):
 
 def candles():
     """Two tall candles at the back left: the warm key light and a glow on the wall."""
-    for x, top in ((70, 430), (156, 470)):
-        glow(x, top - 34, 190, WARM, 0.55)
-    for x, top in ((70, 430), (156, 470)):
+    for x, top in ((70, 430),):          # the other one has been knocked over (see mess)
+        glow(x, top - 34, 220, WARM, 0.6)
+    for x, top in ((70, 430),):
         soft([(x - 30, TABLE_Y + 6), (x + 30, TABLE_Y + 6), (x + 30, TABLE_Y + 16), (x - 30, TABLE_Y + 16)],
              mix_lut, SHADOW, 0.4, grow=8)
         body = [(x - 17, top), (x + 17, top), (x + 17, TABLE_Y - 18), (x - 17, TABLE_Y - 18)]
@@ -604,41 +640,68 @@ def vignette():
 def mess():
     """The wreckage around the platter: spills, the knocked-over things and red paw prints."""
     r = Rng(31)
-    # a green velvet runner with gold edges down the middle, so the platter stands off the white cloth
-    runner = [(300, TABLE_Y + 4), (724, TABLE_Y + 4), (870, H + 10), (154, H + 10)]
+    # the green runner, dragged askew and rucked up, hanging crooked over the front edge
+    def rx_at(y):
+        t = (y - TABLE_Y) / (EDGE_Y - TABLE_Y)
+        return 470 + (150 - 470) * t, 780 + (560 - 780) * t
+    runner = [(470, TABLE_Y + 4), (780, TABLE_Y + 4), (560, EDGE_Y), (150, EDGE_Y)]
+    soft(runner, mix_lut, SHADOW, 0.25, grow=8)
     fill(runner, lambda y: ramp([(26, 64, 40), (40, 96, 58)], (y - TABLE_Y) / (H - TABLE_Y)))
-    fill(runner, None, mix_lut((14, 30, 20), 0.25))
-    soft([(300, TABLE_Y + 4), (724, TABLE_Y + 4), (740, 660), (290, 660)], mix_lut, (255, 220, 150), 0.12, grow=30)
-    for (x0, y0), (x1, y1) in (((300, TABLE_Y + 4), (154, H + 10)), ((724, TABLE_Y + 4), (870, H + 10))):
+    soft([(470, TABLE_Y + 4), (780, TABLE_Y + 4), (740, 690), (420, 690)], mix_lut, (255, 220, 150), 0.12, grow=30)
+    for y in (630, 652, 678, 706):          # rucks where it bunched up
+        a, b = rx_at(y)
+        ruck = [(a + (b - a) * u, y + 5 * math.sin(u * 9 + y)) for u in (k / 12 for k in range(13))]
+        stroke([(x, yy + 5) for x, yy in ruck], 9, (14, 36, 24))
+        stroke(ruck, 6, (70, 130, 84))
+    for (x0, y0), (x1, y1) in (((470, TABLE_Y + 4), (150, EDGE_Y)), ((780, TABLE_Y + 4), (560, EDGE_Y))):
         stroke([(x0, y0), (x1, y1)], 12, (110, 76, 20))
         stroke([(x0, y0), (x1, y1)], 6, (236, 192, 90))
-    # brass gravy boat knocked on its side at the left, gravy spreading across the cloth
-    dx, dy = -26, -26
-    pool(lumpy(150 + dx, 726 + dy, 118, 40, 5), GRAVY3)
-    soft(ellipse_pts(180 + dx, 728 + dy, 120, 16), mix_lut, SHADOW, 0.4, grow=12)
-    boat = spline([(60 + dx, 690 + dy), (100 + dx, 656 + dy), (190 + dx, 650 + dy), (250 + dx, 662 + dy),
-                   (306 + dx, 648 + dy), (290 + dx, 680 + dy), (250 + dx, 712 + dy), (150 + dx, 728 + dy),
-                   (84 + dx, 720 + dy)])
+    table_edge()
+    drop = [(150, EDGE_Y), (560, EDGE_Y), (548, H + 10), (138, H + 10)]
+    fill(drop, lambda y: ramp([(30, 72, 46), (14, 34, 22)], (y - EDGE_Y) / (H - EDGE_Y)))
+    # the second candle knocked over at the back left: lying on the cloth, wax spilt, a wisp of smoke
+    soft([(60, 712), (240, 652), (246, 670), (66, 730)], mix_lut, SHADOW, 0.4, grow=10)
+    fill(lumpy(70, 724, 30, 10, 3), (236, 120, 120))
+    cand = [(66, 700), (232, 646), (242, 676), (76, 730)]
+    painted(cand, [(120, 10, 24), (190, 30, 44), (240, 110, 110)], ow=4, hot=(-0.1, -0.5), fmin=0.6)
+    holder = spline([(226, 626), (262, 616), (284, 664), (252, 690), (232, 682)])
+    painted(holder, [(110, 70, 20), (200, 150, 60), (255, 226, 140)], ow=4, hot=(-0.3, -0.4))
+    stroke([(70, 716), (56, 720)], 3, INK)
+    smoke = spline([(54, 716), (40, 690), (58, 664), (40, 636), (54, 610)], closed=False, steps=8)
+    stroke(smoke, 7, (200, 190, 186))
+    # brass gravy boat tipped at the front left, gravy running over the edge and dripping
+    s, ox, oy = 0.75, 24, 902
+    tf = lambda pts: [(ox + (x - 60) * s, oy + (y - 648) * s) for x, y in pts]
+    for dx_, ln in ((70, 26), (118, 40), (170, 22)):
+        d = spline([(dx_ - 9, EDGE_Y - 4), (dx_ + 9, EDGE_Y - 4), (dx_ + 7, EDGE_Y + ln), (dx_, EDGE_Y + ln + 8),
+                    (dx_ - 7, EDGE_Y + ln)])
+        shaded(d, GRAVY3, hot=(-0.4, -0.3), n=6)
+    pool(lumpy(124, 968, 108, 22, 5, k=0.15), GRAVY3)
+    soft(ellipse_pts(120, 956, 96, 10), mix_lut, SHADOW, 0.4, grow=10)
+    boat = tf([(60, 690), (100, 656), (190, 650), (250, 662), (306, 648), (290, 680), (250, 712), (150, 728),
+               (84, 720)])
     painted(boat, BRASS, ow=5, hot=(-0.3, -0.6))
-    mouth = spline([(130 + dx, 690 + dy), (190 + dx, 672 + dy), (262 + dx, 674 + dy), (250 + dx, 700 + dy),
-                    (180 + dx, 712 + dy), (128 + dx, 706 + dy)])
+    mouth = spline(tf([(130, 690), (190, 672), (262, 674), (250, 700), (180, 712), (128, 706)]))
     shaded(mouth, GRAVY3, hot=(0.2, 0.5), n=8)
-    foot = ellipse_pts(54 + dx + 14, 700 + dy, 14, 26, 0.1)
-    painted(foot, BRASS, ow=4, hot=(-0.3, -0.4), n=6)
-    # the one red: a blue bowl of cranberry sauce tipped over at the front right, berries and all
-    pool(lumpy(840, 930, 104, 44, 9, k=0.25), CRAN)
+    painted(ellipse_pts(ox + 6, oy + 39, 11, 20, 0.1), BRASS, ow=4, hot=(-0.3, -0.4), n=6)
+    # the one red: a glass bowl of cranberry sauce on its side at the front right, berries spilling out
+    pool(lumpy(840, 930, 104, 40, 9, k=0.25), CRAN)
     for bx, by, br in ((790, 920, 9), (812, 944, 8), (842, 912, 10), (868, 948, 8), (760, 944, 7), (880, 924, 9),
                        (826, 962, 7)):
         berry(bx, by, br)
     soft(ellipse_pts(950, 962, 64, 14), mix_lut, SHADOW, 0.45, grow=12)
-    bowl = spline([(900, 858), (950, 850), (992, 880), (1000, 920), (986, 956), (944, 972), (904, 966)])
-    painted(bowl, GLAZE, ow=6, hot=(-0.2, -0.5))
-    stroke(spline([(930, 862), (978, 884), (990, 920)], closed=False), 6, (230, 236, 250))
-    mouth = ellipse_pts(902, 912, 26, 56, 0.08)
-    stroke(mouth, 8, INK, closed=True)
+    bowl = spline([(904, 858), (950, 850), (990, 876), (1000, 916), (988, 954), (948, 972), (904, 966)])
+    stroke(bowl, 7, (96, 70, 76), closed=True)
+    fill(bowl, None, mix_lut((236, 240, 246), 0.45))
+    fill(spline([(910, 920), (960, 930), (994, 924), (986, 954), (948, 970), (906, 962)]), None, mix_lut(CRAN[1], 0.85))
+    for bx, by in ((930, 948), (956, 952), (974, 940)):
+        berry(bx, by, 7)
+    stroke(spline([(930, 864), (972, 878), (990, 904)], closed=False), 6, (255, 255, 255))
+    mouth = ellipse_pts(904, 912, 22, 56, 0.08)
+    stroke(mouth, 6, (96, 70, 76), closed=True)
     shaded(mouth, CRAN, hot=(0.3, 0.3), n=8)
-    berry(898, 896, 9)
-    berry(906, 930, 8)
+    berry(900, 894, 9)
+    berry(906, 928, 8)
     # one trail of big red prints from the spill across the cloth to the dog's red paw
     for x, y, a in ((900, 836, -2.2), (836, 764, -2.3), (770, 700, -2.4)):
         paw_print(x, y, a, a=0.9, s=2.0)
