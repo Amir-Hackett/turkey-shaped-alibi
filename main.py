@@ -260,6 +260,42 @@ def glow(cx, cy, r, col, strength, n=12, ry=None):
     fill(prev, None, screen_lut(col, strength * (1 - 0.5 / n) ** 2))
 
 
+def sample(x, y):
+    xi = min(max(int(x * SS), 0), SW - 1)
+    yi = min(max(int(y * SS), 0), SH - 1)
+    i = (yi * SW + xi) * 3
+    return buf[i], buf[i + 1], buf[i + 2]
+
+
+def tone(c, f):
+    return tuple(min(255, int(v * f)) for v in c)
+
+
+def fur(pts, rng, n_in=300, ln=16, flow=math.pi / 2, edge=True, w=3.2, fmax=0.95, c=None):
+    """Short strokes in the colour already painted under them, lighter and darker by turns:
+    fur along the forms, and tufts breaking the outline."""
+    cx, cy = c or centroid(pts)
+    n = len(pts)
+    for _ in range(n_in):
+        p = pts[int(rng.r() * n)]
+        f = rng.u(0.15, fmax)
+        x, y = cx + (p[0] - cx) * f, cy + (p[1] - cy) * f
+        ox, oy = p[0] - cx, p[1] - cy
+        d = math.hypot(ox, oy) or 1
+        a = math.atan2(0.45 * oy / d + 0.55 * math.sin(flow), 0.45 * ox / d + 0.55 * math.cos(flow))
+        a += rng.u(-0.35, 0.35)
+        hair(x, y, a, ln * rng.u(0.7, 1.3), w, tone(sample(x, y), rng.u(0.84, 1.14)))
+    if edge:
+        for i in range(0, n, 1):
+            x0, y0 = pts[i]
+            ox, oy = x0 - cx, y0 - cy
+            d = math.hypot(ox, oy) or 1
+            ux, uy = ox / d, oy / d
+            bx, by = x0 - ux * ln * 0.9, y0 - uy * ln * 0.9
+            a = math.atan2(0.75 * uy + 0.25 * math.sin(flow), 0.75 * ux + 0.25 * math.cos(flow)) + rng.u(-0.3, 0.3)
+            hair(bx, by, a, ln * rng.u(1.1, 1.7), w * 1.3, tone(sample(bx, by), rng.u(0.9, 1.05)))
+
+
 def hair(x, y, ang, ln, w, col):
     """One tapered fur stroke."""
     ux, uy = math.cos(ang), math.sin(ang)
@@ -681,6 +717,38 @@ def paw_print(x, y, ang, a=0.8, s=1.0):
         fill(ellipse_pts(tx, ty, 6.5 * s, 5 * s, ang), None, lut)
 
 
+def candles():
+    """Two tall candles at the back left: the warm key light and a glow on the wall."""
+    for x, top in ((70, 430), (156, 470)):
+        glow(x, top - 34, 190, WARM, 0.55)
+    for x, top in ((70, 430), (156, 470)):
+        soft([(x - 30, TABLE_Y + 6), (x + 30, TABLE_Y + 6), (x + 30, TABLE_Y + 16), (x - 30, TABLE_Y + 16)],
+             mix_lut, SHADOW, 0.4, grow=8)
+        body = [(x - 17, top), (x + 17, top), (x + 17, TABLE_Y - 18), (x - 17, TABLE_Y - 18)]
+        painted(body, [(120, 10, 24), (190, 30, 44), (240, 110, 110)], ow=4, hot=(-0.6, 0), fmin=0.4)
+        fill(spline([(x - 14, top + 2), (x - 6, top + 10), (x - 8, top + 34), (x - 13, top + 40)]), (150, 14, 30))
+        holder = spline([(x - 34, TABLE_Y + 8), (x - 24, TABLE_Y - 24), (x + 24, TABLE_Y - 24), (x + 34, TABLE_Y + 8)])
+        painted(holder, [(110, 70, 20), (200, 150, 60), (255, 226, 140)], ow=4, hot=(-0.5, -0.3))
+        stroke([(x, top), (x, top - 10)], 3, INK)
+        flame = spline([(x, top - 64), (x + 11, top - 26), (x + 6, top - 8), (x - 6, top - 8), (x - 11, top - 26)])
+        glow(x, top - 28, 46, (255, 220, 150), 0.8)
+        fill(flame, (255, 196, 80))
+        fill(scaled(flame, 0.55, x, top - 18, 0, 4), (255, 248, 214))
+
+
+def vignette():
+    """Darken toward the corners so the lit dog and dinner carry the picture."""
+    prev = None
+    n = 40
+    for k in range(n + 1):
+        t = k / n
+        cur = ellipse_pts(512, 540, 470 + t * 420, 450 + t * 420, n=160)
+        if prev is not None:
+            fill(ring(cur, prev), None, mix_lut((24, 10, 14), 0.62 * t ** 1.3))
+        prev = cur
+    fill(ring([(-10, -10), (W + 10, -10), (W + 10, H + 10), (-10, H + 10)], prev), None, mix_lut((24, 10, 14), 0.62))
+
+
 def mess():
     """The wreckage around the platter: spills, the knocked-over things and red paw prints."""
     r = Rng(31)
@@ -696,12 +764,21 @@ def mess():
     stroke([(gx - 154, gy - 40), (gx - 148, gy + 34)], 10, (210, 205, 200))
     stroke([(gx - 50, gy - 26), (gx - 6, gy - 34)], 5, (255, 255, 255))
     # gravy boat on its side on the left, gravy everywhere
-    pool(lumpy(170, 740, 140, 52, 5), GRAVY3)
-    boat = spline([(70, 680), (130, 650), (210, 656), (262, 672), (290, 660), (280, 692), (240, 714), (150, 722),
-                   (90, 712)])
+    pool(lumpy(190, 750, 150, 54, 5), GRAVY3)
+    # the boat lies on its side: foot to the left, open mouth facing us, spout to the right, handle on top
+    stroke(spline([(120, 664), (140, 626), (184, 622), (196, 650)], closed=False), 22, INK)
+    stroke(spline([(120, 664), (140, 626), (184, 622), (196, 650)], closed=False), 12, CERAMIC[1])
+    boat = spline([(60, 690), (100, 656), (190, 650), (250, 662), (306, 648), (290, 680), (250, 712), (150, 728),
+                   (84, 720)])
     painted(boat, CERAMIC, ow=5, hot=(-0.3, -0.5))
-    fill(ellipse_pts(210, 690, 36, 22, -0.2), (60, 28, 10))
-    stroke(spline([(100, 700), (160, 708), (220, 704)], closed=False), 4, (214, 170, 60))
+    mouth = spline([(130, 690), (190, 672), (262, 674), (250, 700), (180, 712), (128, 706)])
+    shaded(mouth, GRAVY3, hot=(0.2, 0.5), n=8)
+    foot = ellipse_pts(54, 700, 14, 26, 0.1)
+    painted(foot, CERAMIC, ow=4, hot=(-0.3, -0.4), n=6)
+    stroke(spline([(90, 714), (160, 722), (240, 708)], closed=False), 4, (214, 170, 60))
+    # gravy still running out of the spout
+    run = spline([(296, 662), (320, 690), (330, 730), (300, 760), (262, 750), (276, 712)])
+    shaded(run, GRAVY3, hot=(-0.3, -0.4), n=8)
     # cranberry sauce bowl tipped at the front left, sauce slopped out
     pool(lumpy(220, 950, 120, 44, 9), CRAN)
     for sx, sy, rx, ry in ((170, 930, 26, 16), (250, 960, 30, 14), (300, 935, 18, 10)):
@@ -735,10 +812,12 @@ def paws():
     soft(ellipse_pts(x + 6, y + 30, 80, 18), mix_lut, SHADOW, 0.45, grow=14)
     leg = spline([(x - 60, TABLE_Y - 70), (x + 30, TABLE_Y - 74), (x + 48, y - 20), (x - 44, y - 20)])
     painted(leg, FUR3, ow=6, hot=(-0.45, -0.3), fmin=0.3)
+    fur(leg, Rng(501), n_in=160, ln=16, flow=math.pi / 2 + 0.1)
     p = spline([(x - 70, y + 4), (x - 56, y - 30), (x, y - 40), (x + 56, y - 30), (x + 70, y + 4),
                 (x + 58, y + 30), (x + 34, y + 38), (x + 12, y + 32), (x - 12, y + 38), (x - 34, y + 32),
                 (x - 58, y + 34)], steps=8)
     painted(p, FUR3, ow=6, hot=(-0.3, -0.5))
+    fur(p, Rng(502), n_in=120, ln=12, flow=math.pi / 2, edge=False)
     # toes, and the sauce on them
     soft(spline([(x - 60, y + 12), (x + 60, y + 12), (x + 58, y + 30), (x, y + 32), (x - 58, y + 30)]),
          mix_lut, CRAN[1], 0.85, grow=5)
@@ -750,12 +829,17 @@ def raised_paw():
     """'Not me': the other paw up, palm out, its pads red with sauce."""
     sx, sy = 700, 600
     wx, wy = 800, 520
-    stroke([(sx, sy), (wx, wy)], 76, INK)
-    stroke([(sx, sy), (wx, wy)], 62, FUR3[1])
-    stroke([(sx - 8, sy - 18), (wx - 10, wy - 22)], 16, FUR3[2])
+    dx, dy = wx - sx, wy - sy
+    L = math.hypot(dx, dy)
+    nx, ny = -dy / L * 34, dx / L * 34
+    arm = spline([(sx + nx, sy + ny), (wx + nx * 0.9, wy + ny * 0.9), (wx - nx * 0.9, wy - ny * 0.9),
+                  (sx - nx, sy - ny)], steps=4)
+    painted(arm, FUR3, ow=6, hot=(-0.3, -0.5), fmin=0.3)
+    fur(arm, Rng(601), n_in=160, ln=16, flow=math.atan2(-dy, -dx))
     palm = spline([(wx - 56, wy - 30), (wx - 48, wy - 92), (wx, wy - 118), (wx + 50, wy - 94), (wx + 60, wy - 30),
                    (wx + 30, wy + 12), (wx - 30, wy + 12)])
     painted(palm, FUR3, ow=6, hot=(-0.3, -0.5))
+    fur(palm, Rng(602), n_in=120, ln=12, flow=-math.pi / 2)
     pad = spline([(wx - 30, wy - 30), (wx, wy - 50), (wx + 30, wy - 30), (wx + 22, wy - 6), (wx, wy), (wx - 22, wy - 6)])
     shaded(pad, CRAN, hot=(-0.3, -0.4), n=8)
     for tx, ty in ((wx - 38, wy - 70), (wx - 14, wy - 92), (wx + 14, wy - 92), (wx + 38, wy - 70)):
@@ -779,7 +863,10 @@ def dog_body():
     chest = spline([(330, 470), (694, 470), (770, 540), (810, 640), (214, 640), (254, 540)])
     painted(chest, FUR3, hot=(-0.35, -0.6))
     blaze = spline([(450, 480), (574, 480), (612, 580), (600, 650), (424, 650), (412, 580)])
-    shaded(blaze, WHITE3, hot=(-0.3, -0.5), n=10)
+    soft(blaze, mix_lut, WHITE3[1], 0.9, grow=16)
+    fur(chest, Rng(101), n_in=500, ln=18, flow=math.pi / 2)
+    # the big head shades the chest under the jaw
+    soft(ellipse_pts(512, 528, 180, 34), mix_lut, SHADOW, 0.45, grow=40)
 
 
 def dog_head():
@@ -788,10 +875,12 @@ def dog_head():
                       (HX + side * 280, HY + 100), (HX + side * 256, HY + 180), (HX + side * 206, HY + 190),
                       (HX + side * 172, HY + 120), (HX + side * 152, HY)])
         painted(ear, FURD3, hot=(-0.2 * side - 0.1, -0.5))
+        fur(ear, Rng(200 + side), n_in=260, ln=20, flow=math.pi / 2 + side * 0.25)
     skull = spline([(HX, HY - 200), (HX + 108, HY - 185), (HX + 188, HY - 110), (HX + 208, HY), (HX + 178, HY + 100),
                     (HX + 128, HY + 170), (HX, HY + 200), (HX - 128, HY + 170), (HX - 178, HY + 100),
                     (HX - 208, HY), (HX - 188, HY - 110), (HX - 108, HY - 185)])
     painted(skull, FUR3, hot=(-0.3, -0.45))
+    fur(skull, Rng(300), n_in=700, ln=14, flow=math.pi / 2)
     # white blaze down the forehead into a broad white muzzle
     blaze = spline([(HX, HY - 120), (HX + 16, HY - 96), (HX + 40, HY - 10), (HX - 40, HY - 10), (HX - 16, HY - 96)])
     soft(blaze, mix_lut, WHITE3[1], 0.85, grow=10)
@@ -799,6 +888,11 @@ def dog_head():
                      (HX + 70, HY + 188), (HX, HY + 196), (HX - 70, HY + 188), (HX - 122, HY + 152),
                      (HX - 132, HY + 92), (HX - 80, HY + 34)])
     shaded(muzzle, WHITE3, hot=(-0.3, -0.45))
+    fur(muzzle, Rng(400), n_in=260, ln=10, flow=math.pi / 2, edge=False, w=2.6)
+    # whisker dots
+    for k in range(3):
+        for side in (-1, 1):
+            disc(HX + side * (70 + k * 16), HY + 92 + k * 9 - k * k * 3, 3.2, (150, 120, 100))
     # nose
     nose = spline([(HX - 52, HY + 48), (HX + 52, HY + 48), (HX + 62, HY + 74), (HX + 30, HY + 102),
                    (HX, HY + 108), (HX - 30, HY + 102), (HX - 62, HY + 74)])
@@ -871,11 +965,13 @@ def main():
     room()
     dog_body()
     table()
+    candles()
     mess()
     platter()
     paws()
     dog_head()
     raised_paw()
+    vignette()
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
     os.makedirs(out_dir, exist_ok=True)
     write_png(os.path.join(out_dir, "entry.png"), downsample())
