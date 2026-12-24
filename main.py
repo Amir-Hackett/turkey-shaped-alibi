@@ -672,12 +672,12 @@ def mess():
     # brass gravy boat tipped at the front left, gravy running over the edge and dripping
     s, ox, oy = 0.75, 24, 902
     tf = lambda pts: [(ox + (x - 60) * s, oy + (y - 648) * s) for x, y in pts]
-    for dx_, ln in ((70, 26), (118, 40), (170, 22)):
+    for dx_, ln in ((190, 26), (232, 40), (270, 22)):
         d = spline([(dx_ - 9, EDGE_Y - 4), (dx_ + 9, EDGE_Y - 4), (dx_ + 7, EDGE_Y + ln), (dx_, EDGE_Y + ln + 8),
                     (dx_ - 7, EDGE_Y + ln)])
         shaded(d, GRAVY3, hot=(-0.4, -0.3), n=6)
-    pool(lumpy(124, 968, 108, 22, 5, k=0.15), GRAVY3)
-    soft(ellipse_pts(120, 956, 96, 10), mix_lut, SHADOW, 0.4, grow=10)
+    pool(lumpy(226, 962, 86, 20, 5, k=0.15), GRAVY3)
+    soft(ellipse_pts(116, 960, 92, 8), mix_lut, SHADOW, 0.45, grow=10)
     boat = tf([(60, 690), (100, 656), (190, 650), (250, 662), (306, 648), (290, 680), (250, 712), (150, 728),
                (84, 720)])
     painted(boat, BRASS, ow=5, hot=(-0.3, -0.6))
